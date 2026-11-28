@@ -1,4 +1,5 @@
-:;exec ${EMACS:-emacs} --batch -l "$0" -- "$@"
+#!/usr/bin/env -S sh -c "exec \${EMACS:-emacs} --batch -l \"\$0\" -- \"\$@\""
+;;; keg --- Keg command line entry point  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2020  Naoya Yamashita
 
