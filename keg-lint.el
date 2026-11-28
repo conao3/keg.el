@@ -65,9 +65,6 @@
         (with-current-buffer (get-buffer-create "*Compile-Log*")
           (if (<= (- (point-max) (point)) 3)
               (setq pcode 0)
-            (goto-char (point-min)) (forward-line 2)
-            (replace-regexp-in-string "\\(^[\n]+\\)\\|\\([\n]+$\\)" ""
-                                      (buffer-substring (point) (point-max)))
             (setq pcode 1)))
         (unless (= 0 pcode)
           (setq code pcode))))
