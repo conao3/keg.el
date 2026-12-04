@@ -18,7 +18,8 @@
           inherit system;
         };
         keg = pkgs.writeShellScriptBin "keg" ''
-          exec ${pkgs.emacs}/bin/emacs --batch -l ${./.}/bin/keg -- "$@"
+          export EMACS="${pkgs.emacs}/bin/emacs"
+          exec ${pkgs.runtimeShell} ${./.}/bin/keg "$@"
         '';
       in {
         packages.default = keg;

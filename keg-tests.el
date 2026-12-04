@@ -197,6 +197,106 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
        (keg-elisp-files 'foo-mode))
      '("foo-bar.el" "foo-baz.el"))))
 
+(defun keg-tests--cli (directory &rest args)
+  "Run Keg in DIRECTORY with ARGS and return (STATUS . OUTPUT)."
+  (let ((default-directory directory))
+    (with-temp-buffer
+      (let ((status (apply #'call-process "sh" nil t nil
+                           (expand-file-name "bin/keg" keg-directory) args)))
+        (cons status (buffer-string))))))
+
+(defun keg-tests--cli-round-trip ()
+  "Check CLI statuses, selected recipes, and lint output isolation."
+  (let* ((directory (file-name-as-directory (make-temp-file "keg test " t)))
+         (default-directory directory)
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGNOINSTALL" nil)
+    (setenv "KEGINSTALLPACKAGES" nil)
+    (unwind-protect
+        (progn
+          (with-temp-file "Keg"
+            (insert "(package (sample (recipe . (sample :files (\"sample.el\"))))\n"
+                    "         (other (recipe . (other :files (\"extra/*.el\")))))\n"
+                    "(disable-lint package-lint checkdoc)\n"
+                    "(script (post-exec (princ \"post-exec ran\\n\")))\n"
+                    ";; No final newline."))
+          (with-temp-file "sample.el"
+            (insert ";;; sample.el --- Test package  -*- lexical-binding: t; -*-\n"
+                    ";; Package-Requires: ((emacs \"24.1\"))\n\n"
+                    "(provide 'sample)\n"))
+          (with-temp-file "ignored.el"
+            (insert "("))
+          (let* ((version (keg-tests--cli directory "version"))
+                 (build (keg-tests--cli directory "build" "sample"))
+                 (artifact (with-temp-buffer
+                             (insert-file-contents-literally "sample.elc")
+                             (buffer-string)))
+                 (lint (keg-tests--cli directory "lint" "sample"))
+                 (lint-preserves-build
+                  (with-temp-buffer
+                    (insert-file-contents-literally "sample.elc")
+                    (equal artifact (buffer-string)))))
+            (setenv "KEGNOINSTALL" "t")
+            (setenv "SHELL" (expand-file-name "missing-shell" directory))
+            (make-directory "subdirectory")
+            (let* ((exec (keg-tests--cli (expand-file-name "subdirectory/" directory) "exec" "emacs" "-Q" "--batch"
+                                        "--eval" "(require 'sample)"))
+                   (failed-exec (keg-tests--cli directory "exec" "sh" "-c" "exit 7"))
+                   (failed-clean (keg-tests--cli directory "clean-elc" "unknown"))
+                   (unknown-preserves-build (file-exists-p "sample.elc")))
+              (with-temp-file "sample.el"
+                (insert ";;; sample.el --- Bad input  -*- lexical-binding: t; -*-\n("))
+              (let ((bad-build (keg-tests--cli directory "build" "sample")))
+                (make-directory "extra")
+                (with-temp-file "extra/other.el" (insert "(provide 'other)\n"))
+                (with-temp-file "extra/other.elc" (insert "generated"))
+                (let* ((clean (keg-tests--cli directory "clean"))
+                       (clean-again (keg-tests--cli directory "clean")))
+                  (list (car version)
+                        (not (string-match-p "lexical-binding" (cdr version)))
+                        (car build) (car lint) lint-preserves-build
+                        (car exec) (not (null (string-match-p "^post-exec ran" (cdr exec))))
+                        (car failed-exec)
+                        (not (string-match-p "^post-exec ran" (cdr failed-exec)))
+                        (not (zerop (car failed-clean))) unknown-preserves-build
+                        (car bad-build) (car clean) (car clean-again)
+                        (file-exists-p "sample.elc")
+                        (file-exists-p "extra/other.elc")))))))
+      (delete-directory directory t))))
+
+(cort-deftest-generate keg/cli-round-trip :equal
+  '(((keg-tests--cli-round-trip)
+     '(0 t 0 0 t 0 t 7 t t t 1 0 0 nil nil))))
+
+(cort-deftest-generate keg/resolve-versions :equal
+  '(((let (result)
+       (cl-letf (((symbol-function 'keg-build--package-archives) #'ignore)
+                 ((symbol-function 'package-compute-transaction)
+                  (lambda (_packages requirements)
+                    (setq result requirements)
+                    nil))
+                 ((symbol-function 'package-download-transaction) #'ignore))
+         (keg-build--resolve-dependency
+          '((example (0)) (another (1)) (example (2 1)) (example (1))))
+         result))
+     '((example (2 1)) (another (1))))))
+
+(defun keg-tests--init ()
+  "Return parsed package and development dependency lists after init."
+  (let* ((parent (make-temp-file "keg-init-" t))
+         (default-directory (file-name-as-directory (expand-file-name "demo.el" parent))))
+    (unwind-protect
+        (progn
+          (make-directory default-directory)
+          (list (car (keg-tests--cli default-directory "init"))
+                (keg-packages)
+                (keg-file-read-section 'devs)))
+      (delete-directory parent t))))
+
+(cort-deftest-generate keg/init :equal
+  '(((keg-tests--init) '(0 (demo) (cort)))))
+
 (defun keg-tests--mode ()
   "Return font-lock faces and indentation from a Keg buffer."
   (require 'keg-mode)

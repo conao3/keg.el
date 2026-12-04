@@ -21,7 +21,7 @@
  (build-flycheck-keg
   (keg-shell "keg build flycheck-keg"))
  (test-keg
-  (keg-shell "keg exec emacs --batch -l keg-tests.el -f cort-test-run"))
+  (keg-shell "keg exec emacs -Q --batch -l keg-tests.el -f cort-test-run"))
  (test-all-keg
   (keg-shell
    "KEGINSTALLPACKAGES=\"keg\" keg install"

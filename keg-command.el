@@ -54,15 +54,14 @@ but currently %s arguments have been specified"
 
 (defun keg--argument-package-check (package &optional allow-nil)
   "Check PACKAGE is one of defined packages.
-Return package symbol if package defined.
-PACKAGE as string is also acceptable.
-If ALLOW-NIL is non-nil, it don't warn if package is nil."
+Accept PACKAGE as a symbol or string and return the package symbol.
+If ALLOW-NIL is non-nil, accept a nil PACKAGE."
   (let ((packages (keg-packages))
-        (pkg (if (not (stringp package)) package (intern package))))
-    (if (not (memq pkg (keg-packages)))
-        (unless allow-nil
-          (warn "Package %s is not defined.  Package should one of %s" pkg packages))
-      pkg)))
+        (pkg (if (stringp package) (intern package) package)))
+    (cond
+     ((memq pkg packages) pkg)
+     ((and (null pkg) allow-nil) nil)
+     (t (error "Package %s is not defined.  Choose from %s" pkg packages)))))
 
 (defun keg-command-help (&rest args)
   "Show this help.
@@ -98,18 +97,20 @@ USAGE: keg version"
 ARGS is CLI argument.
 
 USAGE: keg init"
-  (keg--argument-count-check 0 0 'install args)
+  (keg--argument-count-check 0 0 'init args)
   (when (file-exists-p "Keg")
     (error "Keg file already exists.  Do nothing"))
-  (with-temp-file "Keg"
-    (insert "\
-(source gnu)
-(source melpa)
-
-(depends-on \"keg\")
-(depends-on \"leaf\")
-"))
-  (keg--princ "Successful creating Keg file"))
+  (let ((name (replace-regexp-in-string
+               "\\.el\\'" ""
+               (file-name-nondirectory (directory-file-name default-directory)))))
+    (unless (and (string-match-p "\\`[[:alpha:]][[:alnum:]-]*\\'" name)
+                 (not (member name '("nil" "t"))))
+      (setq name "my-package")
+      (keg--princ "Replace my-package with your package name in Keg"))
+    (with-temp-file "Keg"
+      (insert (format "(source gnu melpa)\n\n(package\n (%s))\n\n(dev-dependency cort)\n"
+                      name))))
+  (keg--princ "Created Keg file"))
 
 (defun keg-command-install (&rest args)
   "Install PACKAGES dependencies in .keg sandbox folder.
@@ -118,17 +119,13 @@ ARGS is CLI argument.
 USAGE: keg install [PACKAGES...]"
   (keg--argument-count-check -1 -1 'install args)
   (keg--princ "Install dependencies")
-  (let ((reqinfo (keg-build--get-dependency-from-keg-file))
-        (packages (cond
-                   (args (mapcar #'keg--argument-package-check args))
-                   ((getenv "KEGINSTALLPACKAGES")
-                    (mapcar #'keg--argument-package-check (split-string (getenv "KEGINSTALLPACKAGES"))))
-                   (t (keg-packages)))))
-    (dolist (info (keg-file-read-section 'packages))
-      (let* ((name (car info))
-             (_alist (cdr info))
-             (reqs (keg--alist-get name reqinfo)))
-        (when (memq name packages)
+  (let* ((selection (or args (split-string (or (getenv "KEGINSTALLPACKAGES") ""))))
+         (packages (mapcar #'keg--argument-package-check selection))
+         (reqinfo (keg-build--get-dependency-from-keg-file packages)))
+    (dolist (info reqinfo)
+      (let ((name (car info))
+            (reqs (cdr info)))
+        (unless (eq name 'keg--devs)
           (keg--princ (format " Package: %s" name))
           (keg--princ (format "     Dependency: %s"
                               (mapcar
@@ -145,7 +142,7 @@ USAGE: keg install [PACKAGES...]"
                              `(,pkg ,(package-version-join ver))))
                          (keg--alist-get 'keg--devs reqinfo))))
     (keg-around-script install
-      (keg-build--resolve-dependency packages))))
+      (keg-build--resolve-dependency (apply #'append (mapcar #'cdr reqinfo))))))
 
 (defun keg-command-exec (&rest args)
   "Exec COMMAND with appropriate environment variables.
@@ -156,13 +153,7 @@ USAGE: keg exec COMMAND [ARGS...]"
   (when (member (car args) '("emacs" "Emacs"))
     (setq args (cons (keg-emacs-executable) (cdr args))))
   (keg-around-script exec
-    (let ((proc (apply #'keg-start-process args)))
-      (set-process-sentinel
-       proc
-       (lambda (proc _event)
-         (kill-emacs (process-exit-status proc))))
-      (while t                            ; wait acync process
-        (accept-process-output proc 0 100)))))
+    (keg-shell args)))
 
 (defun keg-command-emacs (&rest args)
   "Exec Emacs with appropriate environment variables.
@@ -192,7 +183,7 @@ USAGE: keg lint [PACKAGE]"
   (keg--argument-count-check -1 1 'lint args)
   (keg-around-script lint
     (let ((pkg (keg--argument-package-check (car args) 'allow)))
-      (kill-emacs (keg-lint pkg)))))
+      (keg-lint pkg))))
 
 (defun keg-command-build (&rest args)
   "Byte compile for PACKAGE.
@@ -201,10 +192,13 @@ ARGS first value is specified package.
 USAGE: keg build [PACKAGE]"
   (keg--argument-count-check -1 1 'build args)
   (keg-around-script build
-    (dolist (file (keg-elisp-files (car args)))
-      (if (fboundp 'byte-recompile-file)
-          (byte-recompile-file file 'force 0)
-        (byte-compile-file file)))))
+    (let ((status 0))
+      (dolist (file (keg-elisp-files (car args)))
+        (unless (if (fboundp 'byte-recompile-file)
+                    (byte-recompile-file file 'force 0)
+                  (byte-compile-file file))
+          (setq status 1)))
+      status)))
 
 (defun keg-command-clean-elc (&rest args)
   "Clean `.elc' files.
@@ -227,9 +221,10 @@ ARGS is CLI argument.
 USAGE: keg clean"
   (keg--argument-count-check 0 0 'clean args)
   (keg-around-script clean
-   (keg--princ "Removing .keg...")
-   (delete-directory ".keg" 'force)
-   (keg-command-clean-elc)))
+    (when (or (file-directory-p ".keg") (file-symlink-p ".keg"))
+      (keg--princ "Removing .keg...")
+      (delete-directory ".keg" 'recursive))
+    (keg-command-clean-elc)))
 
 (defun keg-command-info (&rest args)
   "Show PACKAGE information.
@@ -348,37 +343,30 @@ USAGE: keg run [SCRIPT]"
   (let* ((opraw (car command-line-args-left))
          (op (if opraw
                  (intern opraw)
-               (if (file-exists-p "Keg")
-                   'install 'help)))
+               (if (keg-file-dir) 'install 'help)))
          (args (cdr command-line-args-left))
-         (no-install (keg--no-install-p op keg-no-install-commands)))
-    (when (not (memq op keg-global-commands))
-        (keg-initialize))
-    (cond
-     ((and
-       (not (memq op keg-global-commands))
-       (not (file-exists-p "Keg")))
-      (keg--princ "Missing Keg file in current directory")
-      (keg--princ "Keg file is required to exec `%s' command" op)
-      (keg--princ "Exec `keg init' to create Keg file")
-      (kill-emacs 1))
-     ((and
-       (not no-install)
-       (not (file-directory-p user-emacs-directory)))
-      (keg--princ "As missing .keg sandbox, install dependencies")
-      (make-directory user-emacs-directory 'parent)
-      (keg-command-install))
-     ((not no-install)
-      (make-directory user-emacs-directory 'parent)
-      (keg-command-install)))
-
-    (cond
-     ((null op))             ;Do nothing because `keg-command-install' is already run.
-     ((memq op (keg-subcommands))
-      (apply (intern (format "keg-command-%s" (symbol-name op))) args))
-     (t
+         (global (memq op keg-global-commands))
+         (project (unless global (keg-file-dir)))
+         (default-directory (or project default-directory)))
+    (unless (memq op (keg-subcommands))
       (keg-command-help)
-      (keg--princ)
-      (error (format "Subcommand `%s' is not defined" op))))))
+      (error "Subcommand `%s' is not defined" op))
+    (unless global
+      (unless project
+        (keg--princ "Missing Keg file")
+        (keg--princ "Keg file is required to exec `%s' command" op)
+        (keg--princ "Exec `keg init' to create Keg file")
+        (kill-emacs 1))
+      (keg-initialize))
+    (unless (keg--no-install-p op keg-no-install-commands)
+      (make-directory user-emacs-directory 'parent)
+      (let ((status
+             (apply #'keg-command-install
+                    (when (and args (memq op '(build lint))
+                               (not (getenv "KEGINSTALLPACKAGES")))
+                      (list (car args))))))
+        (unless (= 0 status) (kill-emacs status))))
+    (let ((status (apply (keg-function op) args)))
+      (when (integerp status) (kill-emacs status)))))
 
 ;;; keg-command.el ends here

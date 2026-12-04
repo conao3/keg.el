@@ -66,25 +66,25 @@
 ;;; Keg file
 
 (defun keg-file-dir ()
-  "Get directory path which Keg located search from `deafult-directory'.
+  "Get directory path which Keg located search from `default-directory'.
 If no found the directory, returns nil."
   (locate-dominating-file default-directory "Keg"))
 
 (defun keg-file-path ()
-  "Get file path to Keg file search from `deafult-directory'.
+  "Get file path to Keg file search from `default-directory'.
 If no found the directory, returns nil."
   (let ((kegdir (keg-file-dir)))
     (when kegdir (expand-file-name "Keg" kegdir))))
 
 (defun keg-file-read ()
-  "Return sexp from Keg file search from `deafult-directory'.
+  "Return sexp from Keg file search from `default-directory'.
 If no found the Keg file, returns nil."
   (let ((path (keg-file-path))
         sources devs packages lint-disables scripts)
     (when path
       (dolist (elm (read (with-temp-buffer
                            (insert-file-contents path)
-                           (format "(%s)" (buffer-string)))))
+                           (format "(%s\n)" (buffer-string)))))
         (let ((op (car elm))
               (args (cdr elm)))
           (cond
@@ -198,8 +198,7 @@ See `package-build--expand-source-file-list' from MELPA package-build."
                   (keg-build--config-file-list recipe))))))
 
 (defun keg-build--get-dependency-from-elisp-file (file)
-  "Get package dependency from Package-Require header from FILE.
-Duplicate requires are resolved by more restrictive."
+  "Read package dependencies and their minimum versions from FILE."
   (if (not (file-readable-p file))
       (error "File %s is missing" file)
     (let ((reqs-str (lm-with-file file
@@ -212,9 +211,9 @@ Duplicate requires are resolved by more restrictive."
              `(,req ,(version-to-list ver))))
          (read reqs-str))))))
 
-(defun keg-build--get-dependency-from-keg-file ()
-  "Get development package dependency from Keg located DIR for PKG.
-Currently, ignore any args for development.
+(defun keg-build--get-dependency-from-keg-file (&optional packages)
+  "Get dependencies from the Keg file for PACKAGES.
+If PACKAGES is nil, include all packages.  Always include dev dependencies.
 
 Return value is below form:
   <result>  := (<pkg-req>* <dev-req>)
@@ -224,14 +223,16 @@ Return value is below form:
   <req>     := (<req-pkg> <req-ver>)
   <req-pkg> := SYMBOL
   <req-ver> := LIST                   ; like `version-to-list'"
-  (let* ((devs (keg-file-read-section 'devs))
-         ret)
+  (let ((default-directory (or (keg-file-dir) default-directory))
+        (devs (keg-file-read-section 'devs))
+        ret)
     (dolist (package (keg-file-read-section 'packages))
-      (let* ((name (car package))
-             (_args (cdr package))
-             (main-file (format "%s.el" name)))
-        (push `(,name . ,(keg-build--get-dependency-from-elisp-file main-file)) ret)))
-    (push `(keg--devs . ,(mapcar (lambda (elm) `(,elm ,(version-to-list keg-version))) devs)) ret)
+      (let ((name (car package)))
+        (when (or (null packages) (memq name packages))
+          (push (cons name
+                      (keg-build--get-dependency-from-elisp-file (format "%s.el" name)))
+                ret))))
+    (push (cons 'keg--devs (mapcar (lambda (dev) (list dev '(0))) devs)) ret)
     (nreverse ret)))
 
 (defun keg-build--package-archives (&optional syms)
@@ -256,27 +257,29 @@ See `keg-archives' for symbol url mapping."
        (error "%S is invalid source" elm))))
    (or syms (keg-file-read-section 'sources))))
 
-(defun keg-build--resolve-dependency (packages)
-  "Fetch dependency of PACKAGES in .keg folder.
-See `package-install'."
-  (let ((packages (append packages '(keg--devs)))
-        (package-archives (keg-build--package-archives))
-        (reqs-info (keg-build--get-dependency-from-keg-file))
-        transaction)
-    (dolist (info reqs-info)
-      (let ((name (car info))
-            (reqs (cdr info)))
-        (when (memq name packages)
-          (condition-case _err
-              (package-download-transaction
-               (setq transaction (package-compute-transaction nil reqs)))
-            (error                     ; refresh and retry if error
-             (package-refresh-contents)
-             (package-download-transaction
-              (setq transaction (package-compute-transaction nil reqs))))))))
+(defun keg-build--resolve-dependency (requirements)
+  "Install REQUIREMENTS in the .keg sandbox.
+See `package-compute-transaction'."
+  (let ((package-archives (keg-build--package-archives))
+        minimums transaction)
+    (dolist (requirement requirements)
+      (let ((previous (assq (car requirement) minimums)))
+        (cond
+         ((not previous) (push (copy-sequence requirement) minimums))
+         ((version-list-< (cadr previous) (cadr requirement))
+          (setcar (cdr previous) (cadr requirement))))))
+    (setq minimums (nreverse minimums))
+    (condition-case nil
+        (package-download-transaction
+         (setq transaction (package-compute-transaction nil minimums)))
+      (error
+       (package-refresh-contents)
+       (package-download-transaction
+        (setq transaction (package-compute-transaction nil minimums)))))
     (unless transaction
       (keg--princ)
-      (keg--princ "All dependencies already satisfied"))))
+      (keg--princ "All dependencies already satisfied"))
+    nil))
 
 
 ;;; Lint
@@ -287,50 +290,37 @@ See `package-install'."
 (defvar keg-current-linters nil)
 
 (defun keg-lint-run-1 (files)
-  "Exec one of left linters for FILES."
-  (let ((linter (pop keg-current-linters))
-        (code 0)
-        (running t))
-    (when linter
-      (let* ((fn (intern (format "keg-lint--%s-batch" linter)))
-             (command `(,(keg-emacs-executable) "--batch" "--no-site-file"
-                        "-l"
-                        ,(expand-file-name "keg-lint.el" keg-directory)
-                        ,(format "--funcall=%s" fn)
-                        ,@files))
-             (proc (apply #'keg-start-process command)))
-        (set-process-sentinel
-         proc
-         (lambda (proc _event)
-           (let ((pcode (process-exit-status proc)))
-             (unless (= 0 pcode)
-               (setq code pcode)))
-           (setq running nil)
-           (let ((pcode (keg-lint-run-1 files)))
-             (unless (= 0 pcode)
-               (setq code pcode)))))
-        (while running
-          (accept-process-output proc 0 100))))
+  "Run the remaining linters on FILES and return their exit status."
+  (let ((code 0))
+    (dolist (linter keg-current-linters)
+      (let ((status
+             (keg-shell `(,(keg-emacs-executable) "--batch" "--no-site-file"
+                          "-l" ,(expand-file-name "keg-lint.el" keg-directory)
+                          ,(format "--funcall=keg-lint--%s-batch" linter)
+                          ,@files))))
+        (unless (= 0 status)
+          (setq code status))))
     code))
 
 (defun keg-lint (&optional package)
   "Exec linters for PACKAGE."
-  (keg-install-package 'package-lint)
   (let ((section (keg-file-read-section 'packages))
         (linters keg-linters)
         (code 0))
     (dolist (elm (keg-file-read-section 'disables))
       (unless (memq elm linters)
         (warn "Linter %s is disabled, but definition is missing" elm))
-      (setq linters (delq elm linters)))
+      (setq linters (remq elm linters)))
+    (when (memq 'package-lint linters)
+      (keg-install-package 'package-lint))
     (dolist (info (if (not package)
                       section
                     (list (assoc package section))))
       (let* ((name (car info))
-             (files (keg-elisp-files name)))
+             (files (keg-elisp-files name))
+             (keg-current-linters linters))
         (unless linters
-          (warn "All linter are disabled"))
-        (setq keg-current-linters linters)
+          (warn "All linters are disabled"))
         (let ((pcode (keg-lint-run-1 files)))
           (unless (= 0 pcode)
             (setq code pcode)))))
@@ -372,10 +362,13 @@ Ignore absence of the script if IGNORE is non-nil."
 (defmacro keg-around-script (subcommand &rest body)
   "Run script named SUBCOMMAND prefixed with `pre-'/`post' before/after BODY."
   (declare (indent defun))
-  `(if (and (= 0 (keg-run-script (concat "pre-" (symbol-name ',subcommand)) t))
-            (prog1 t ,@body)
-            (= 0 (keg-run-script (concat "post-" (symbol-name ',subcommand)) t)))
-       0 1))
+  (let ((status (make-symbol "status")))
+    `(let ((,status (keg-run-script ,(format "pre-%s" subcommand) t)))
+       (when (= 0 ,status)
+         (setq ,status (progn ,@body))
+         (when (or (not (integerp ,status)) (= 0 ,status))
+           (setq ,status (keg-run-script ,(format "post-%s" subcommand) t))))
+       ,status)))
 
 
 ;;; Functions
@@ -444,10 +437,14 @@ causes any installation."
     (sort res (lambda (a b) (string< (symbol-name a) (symbol-name b))))))
 
 (defun keg-load-path ()
-  "Return keg `load-path' same format as PATH."
-  (pcase system-type
-    (`windows-nt (keg--string-join load-path ";"))
-    (_ (keg--string-join (mapcar #'shell-quote-argument load-path) ":"))))
+  "Serialize existing directories in `load-path' for EMACSLOADPATH."
+  (let (directories)
+    (dolist (entry load-path)
+      (let ((directory (or entry default-directory)))
+        (when (file-directory-p directory)
+          (push directory directories))))
+    (mapconcat #'identity (nreverse directories)
+               (if (eq system-type 'windows-nt) ";" ":"))))
 
 (defun keg-process-environment (&optional no-install)
   "Return `process-environment' for keg.
@@ -473,56 +470,55 @@ cannot be determined."
       "emacs"))
 
 (defun keg-start-process (&rest command)
-  "Exec COMMAND and return process object."
-  (keg-start-process-shell-command
-   (mapconcat #'shell-quote-argument command " ")))
+  "Run COMMAND directly and return its process."
+  (keg--princ "Exec command: %s" (mapconcat #'shell-quote-argument command " "))
+  (let ((process-environment (keg-process-environment t)))
+    (keg--configure-process (apply #'start-process "keg" nil command))))
 
 (defun keg-start-process-shell-command (command)
-  "Exec COMMAND and return process object."
+  "Run COMMAND with the shell and return its process."
   (keg--princ "Exec command: %s" command)
-  (let* ((process-environment (keg-process-environment t))
-         (proc (start-process-shell-command
-                "keg"
-                (generate-new-buffer "*keg*")
-                command)))
-    (set-process-filter
-     proc
-     (lambda (_proc str)
-       ;; (princ str #'external-debugging-output)
-       (princ str)))
-    (set-process-sentinel
-     proc
-     (lambda (proc _event)
-       (kill-buffer (process-buffer proc))))
-    proc))
+  (let ((process-environment (keg-process-environment t)))
+    (keg--configure-process (start-process-shell-command "keg" nil command))))
+
+(defun keg--configure-process (process)
+  "Forward PROCESS output to standard output."
+  (set-process-filter process (lambda (_process output) (princ output)))
+  (set-process-sentinel process #'ignore)
+  process)
 
 (defun keg-packages ()
   "Return packages list."
   (mapcar #'car (keg-file-read-section 'packages)))
 
 (defun keg-files (&optional package)
-  "Return files list associated with PACKAGE."
-  (let ((pkg (keg--argument-package-check package 'allow)))
-    (keg-build--expand-source-file-list
-     (keg--alist-get 'recipe
-       (keg--alist-get pkg
-         (keg-file-read-section 'packages))))))
+  "Return source files for PACKAGE, or for all configured packages."
+  (let* ((pkg (keg--argument-package-check package t))
+         (packages (keg-file-read-section 'packages))
+         (selected (if pkg (list (assq pkg packages)) (or packages '(nil)))))
+    (delete-dups
+     (apply #'append
+            (mapcar (lambda (info)
+                      (keg-build--expand-source-file-list
+                       (keg--alist-get 'recipe (cdr info))))
+                    selected)))))
 
 (defun keg-elisp-files (&optional package)
-  "Return elisp files list associated with PACKAGE."
-  (let ((main-file (format "%s.el" package))
-        (res (sort (delq nil
-                         (mapcar
-                          (lambda (file) (when (string-match "\\.el$" file) file))
-                          (keg-files package)))
-                   (lambda (a b)
-                     (string<
-                      (substring a 0 -3)
-                      (substring b 0 -3))))))
-    ;; ensure that the `main-file' is placed at the beginning of list.
-    (if (not (member main-file res))
-        res
-      (cons main-file (delete main-file res)))))
+  "Return sorted Lisp files for PACKAGE, with its main file first.
+If PACKAGE is nil, list the files of each configured package in order."
+  (let ((packages (unless package (keg-packages))))
+    (if packages
+        (delete-dups (apply #'append (mapcar #'keg-elisp-files packages)))
+      (let* ((main-file (format "%s.el" package))
+             (files (sort (delq nil
+                                (mapcar (lambda (file)
+                                          (and (string-match "\\.el\\'" file) file))
+                                        (keg-files package)))
+                          (lambda (a b)
+                            (string< (substring a 0 -3) (substring b 0 -3))))))
+        (if (member main-file files)
+            (cons main-file (delete main-file files))
+          files)))))
 
 (defun keg-function (subcommand)
   "Return function symbol from SUBCOMMAND."

@@ -25,6 +25,7 @@
 ;;; Code:
 
 (require 'package)
+(require 'bytecomp)
 
 (declare-function package-lint-batch-and-exit-1 "ext:package-lint")
 
@@ -55,19 +56,19 @@
   (unless noninteractive
     (error "`keg-lint--byte-compile-batch' is to be used only with --batch"))
 
-  (let ((code 0))
-    (dolist (file command-line-args-left)
-      (let (pcode)
-        (when (get-buffer "*Compile-Log*")
-          (kill-buffer "*Compile-Log*"))
-        (byte-compile-file file)
-        (delete-file (byte-compile-dest-file file))
-        (with-current-buffer (get-buffer-create "*Compile-Log*")
-          (if (<= (- (point-max) (point)) 3)
-              (setq pcode 0)
-            (setq pcode 1)))
-        (unless (= 0 pcode)
-          (setq code pcode))))
+  (let* ((code 0)
+         (output-dir (make-temp-file "keg-lint-" t))
+         (byte-compile-dest-file-function
+          (lambda (_file) (expand-file-name "lint.elc" output-dir))))
+    (unwind-protect
+        (dolist (file command-line-args-left)
+          (when (get-buffer "*Compile-Log*")
+            (kill-buffer "*Compile-Log*"))
+          (unless (and (byte-compile-file file)
+                       (with-current-buffer (get-buffer-create "*Compile-Log*")
+                         (<= (buffer-size) 3)))
+            (setq code 1)))
+      (delete-directory output-dir t))
     (kill-emacs code)))
 
 (defun keg-lint--checkdoc-batch ()
