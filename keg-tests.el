@@ -197,6 +197,30 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
        (keg-elisp-files 'foo-mode))
      '("foo-bar.el" "foo-baz.el"))))
 
+(defun keg-tests--mode ()
+  "Return font-lock faces and indentation from a Keg buffer."
+  (require 'keg-mode)
+  (with-temp-buffer
+    (insert "(source gnu)\n(script\n(package\n(message (quote gnu))))\n")
+    (keg-mode)
+    (indent-region (point-min) (point-max))
+    (if (fboundp 'font-lock-ensure)
+        (font-lock-ensure)
+      (font-lock-set-defaults)
+      (font-lock-fontify-region (point-min) (point-max)))
+    (cons (buffer-substring-no-properties (point-min) (point-max))
+          (mapcar (lambda (token)
+                    (search-forward token)
+                    (get-text-property (1- (point)) 'face))
+                  (progn (goto-char (point-min))
+                         '("source" "gnu" "script" "package" "gnu"))))))
+
+(cort-deftest-generate keg/mode :equal
+  '(((keg-tests--mode)
+     '("(source gnu)\n(script\n (package\n  (message (quote gnu))))\n"
+       font-lock-keyword-face font-lock-variable-name-face
+       font-lock-keyword-face nil nil))))
+
 ;; (provide 'keg-tests)
 
 ;; Local Variables:

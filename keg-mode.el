@@ -34,16 +34,45 @@
 This variable defined as backward compatibility.
 Original variable is `lisp-mode-symbol-regexp'.")
 
+(defconst keg-mode--section-regexp
+  (regexp-opt '("source" "package" "dev-dependency" "disable-lint" "script")
+              'symbols)
+  "Match Keg section names.")
+
+(defconst keg-mode--archive-regexp
+  (regexp-opt '("gnu" "org" "melpa" "nongnu" "celpa") 'symbols)
+  "Match built-in archive names.")
+
+(defun keg-mode--match-section-or-archive (regexp archive limit)
+  "Match REGEXP before LIMIT at a section head or, if ARCHIVE, in source."
+  (let (found)
+    (while (and (not found) (re-search-forward regexp limit t))
+      (setq found
+            (save-excursion
+              (save-match-data
+                (let* ((start (match-beginning 0))
+                       (state (syntax-ppss start)))
+                  (when (and (= (car state) 1)
+                             (not (nth 3 state))
+                             (not (nth 4 state)))
+                    (goto-char (1+ (nth 1 state)))
+                    (forward-comment (point-max))
+                    (if archive
+                        (and (< (point) start) (looking-at "source\\_>"))
+                      (= (point) start))))))))
+    found))
+
+(defun keg-mode--match-section (limit)
+  "Match a top-level section name before LIMIT."
+  (keg-mode--match-section-or-archive keg-mode--section-regexp nil limit))
+
+(defun keg-mode--match-archive (limit)
+  "Match a built-in archive name inside a source section before LIMIT."
+  (keg-mode--match-section-or-archive keg-mode--archive-regexp t limit))
+
 (defvar keg-mode-font-lock-keywords
-  `((,(regexp-opt
-       '("source" "package" "dev-dependency" "disable-lint" "script")
-       'symbols)
-     . font-lock-keyword-face)
-    (,(regexp-opt
-       '("gnu" "org" "melpa" "nongnu" "celpa")
-       'symbols)
-     . font-lock-variable-name-face)
-    ;; Constant values.
+  `((keg-mode--match-section . font-lock-keyword-face)
+    (keg-mode--match-archive . font-lock-variable-name-face)
     (,(concat "\\_<:" keg-lisp-mode-symbol-regexp "\\_>")
      (0 font-lock-builtin-face))))
 
