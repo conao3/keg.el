@@ -211,7 +211,11 @@ See `package-build--expand-source-file-list' from MELPA package-build."
              `(,req ,(version-to-list ver))))
          (read reqs-str))))))
 
-(defun keg-build--get-dependency-from-keg-file (&optional packages)
+(defun keg-build--get-dependency-from-keg-file ()
+  "Get the Keg file requirements for all packages."
+  (keg-build--project-requirements))
+
+(defun keg-build--project-requirements (&optional packages)
   "Get dependencies from the Keg file for PACKAGES.
 If PACKAGES is nil, include all packages.  Always include dev dependencies.
 
@@ -257,6 +261,22 @@ See `keg-archives' for symbol url mapping."
        (error "%S is invalid source" elm))))
    (or syms (keg-file-read-section 'sources))))
 
+(defun keg-build--download-transaction (transaction)
+  "Download TRANSACTION without reloading the running Keg's libraries."
+  (when transaction
+    (let (tool-history package-history)
+      ;; Installing the archive copy must not overwrite the running tool.
+      (dolist (entry load-history)
+        (let ((file (car entry)))
+          (if (and (stringp file)
+                   (equal (file-name-directory file) keg-directory))
+              (push entry tool-history)
+            (push entry package-history))))
+      (setq load-history (nreverse package-history))
+      (unwind-protect
+          (package-download-transaction transaction)
+        (setq load-history (append load-history (nreverse tool-history)))))))
+
 (defun keg-build--resolve-dependency (requirements)
   "Install REQUIREMENTS in the .keg sandbox.
 See `package-compute-transaction'."
@@ -270,12 +290,18 @@ See `package-compute-transaction'."
           (setcar (cdr previous) (cadr requirement))))))
     (setq minimums (nreverse minimums))
     (condition-case nil
-        (package-download-transaction
+        (keg-build--download-transaction
          (setq transaction (package-compute-transaction nil minimums)))
       (error
        (package-refresh-contents)
-       (package-download-transaction
+       (keg-build--download-transaction
         (setq transaction (package-compute-transaction nil minimums)))))
+    ;; Package activation prepends installed directories.  Keep project
+    ;; sources first when a sandbox also contains an archive copy.
+    (let ((root (keg-file-dir)))
+      (when root
+        (let ((directory (expand-file-name root)))
+          (setq load-path (cons directory (delete directory load-path))))))
     (unless transaction
       (keg--princ)
       (keg--princ "All dependencies already satisfied"))
@@ -440,7 +466,7 @@ causes any installation."
   "Serialize existing directories in `load-path' for EMACSLOADPATH."
   (let (directories)
     (dolist (entry load-path)
-      (let ((directory (or entry default-directory)))
+      (let ((directory (expand-file-name (or entry default-directory))))
         (when (file-directory-p directory)
           (push directory directories))))
     (mapconcat #'identity (nreverse directories)

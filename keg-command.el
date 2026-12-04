@@ -121,7 +121,7 @@ USAGE: keg install [PACKAGES...]"
   (keg--princ "Install dependencies")
   (let* ((selection (or args (split-string (or (getenv "KEGINSTALLPACKAGES") ""))))
          (packages (mapcar #'keg--argument-package-check selection))
-         (reqinfo (keg-build--get-dependency-from-keg-file packages)))
+         (reqinfo (keg-build--project-requirements packages)))
     (dolist (info reqinfo)
       (let ((name (car info))
             (reqs (cdr info)))

@@ -282,6 +282,23 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
          result))
      '((example (2 1)) (another (1))))))
 
+(cort-deftest-generate keg/keep-running-tool-on-install :equal
+  '(((let* ((keg-directory "/tool/")
+            (tool-entry '("/tool/keg.el" (provide . keg)))
+            (package-entry '("/other/package.el" (provide . package)))
+            (new-entry '("/elpa/another.el" (provide . another)))
+            (load-history (list tool-entry package-entry))
+            visible-history)
+       (cl-letf (((symbol-function 'package-download-transaction)
+                  (lambda (_transaction)
+                    (setq visible-history load-history)
+                    (push new-entry load-history))))
+         (keg-build--download-transaction '(keg)))
+       (list (equal visible-history (list package-entry))
+             (not (null (memq tool-entry load-history)))
+             (not (null (memq new-entry load-history)))))
+     '(t t t))))
+
 (defun keg-tests--init ()
   "Return parsed package and development dependency lists after init."
   (let* ((parent (make-temp-file "keg-init-" t))
