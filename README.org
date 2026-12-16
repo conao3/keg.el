@@ -16,6 +16,7 @@
     - [[#emacs][emacs]]
     - [[#exec][exec]]
     - [[#files][files]]
+    - [[#elisp-files][elisp-files]]
     - [[#info][info]]
     - [[#init][init]]
     - [[#install][install]]
@@ -23,6 +24,7 @@
     - [[#load-path][load-path]]
     - [[#version][version]]
     - [[#help][help]]
+    - [[#validate][validate]]
     - [[#debug][debug]]
     - [[#run][run]]
   - [[#keg-emacs-package][keg Emacs package]]
@@ -74,7 +76,8 @@ The syntax is as follows.
 KEG := (OP {OP}-ARGS...)
 #+end_src
 
-OP can be =source=, =package=, =dev-dependency=.
+OP can be =source=, =package=, =dev-dependency=, =disable-lint=, or =script=.
+Run =keg validate= to check the file without installing packages or running scripts.
 
 *** source
 The =source= can be given in succession with the following
@@ -128,6 +131,11 @@ in the file to resolve dependency.
 This is the same way as MELPA. =package-symbol= corresponding to
 the name of the MELPA recipe file.
 
+A dependency on another package declared in the same Keg file is resolved from
+the checkout. Keg checks its =Package-Version= or =Version= header and installs
+any external dependencies it needs. If the checkout version is too old, Keg
+reports the mismatch instead of fetching a second copy with the same name.
+
 **** package/recipe
 =package-args= could accept alist and currently only
 =recipe= is valid.
@@ -158,7 +166,7 @@ and whose cdr is list of string argument passed to command.
 each =COMMAND= run if previous =COMMAND= returns 0, which means exiting normally.
 In the other words, each COMMAND pretendto be connected with =&&=.
 
-If returned value is number, it is used as exit code status. Otherwise return 0.
+An integer result becomes the exit status. A nonnumeric result is treated as success.
 
 #+begin_src emacs-lisp
   (script
@@ -295,23 +303,29 @@ Exec command with given args, with the appropriate environment.
 #+begin_src shell
   keg files [PACKAGE]
 #+end_src
-Show list of files to be packaged.
+List the Emacs Lisp source files matched by the configured recipes. If PACKAGE
+is provided, use only that package's recipe. Paths are relative to the project
+root, including when invoked from a subdirectory. No dependencies are installed.
 
-If package specified, show only list associated with it.
+*** elisp-files
+#+begin_src shell
+  keg elisp-files [PACKAGE]
+#+end_src
+List the same Emacs Lisp files in build order, with each package's main file
+first.
 
 *** info
 #+begin_src shell
   keg info [PACKAGE]
 #+end_src
-Show package info.
-
-If package specified, show only info associated with it.
+Show recipe and dependency information without installing packages. With a
+PACKAGE argument, read only that package's header.
 
 *** init
 #+begin_src shell
   keg init
 #+end_src
-Create =Keg= file in current directory.
+Create a =Keg= file in the current directory without overwriting an existing one.
 
 *** install
 #+begin_src shell
@@ -340,26 +354,40 @@ This info is used =keg exec=.
 *** version
 #+begin_src shell
   keg version
+  keg --version
 #+end_src
-Show =keg= and using =Emacs= version info.
+Show the Keg and Emacs versions.
 
 *** help
 #+begin_src shell
-  keg help
+  keg help [SUBCOMMAND]
+  keg --help [SUBCOMMAND]
 #+end_src
-Show subcommand help.
+List all subcommands, or show the usage and summary for one subcommand. Help
+does not require a Keg file.
+
+*** validate
+#+begin_src shell
+  keg validate
+#+end_src
+Check the syntax and structure of the nearest =Keg= file, including source
+aliases. Report malformed forms with the file path and line number, and exit
+with a nonzero status. This command does not check package file contents or
+availability, run scripts, or create a sandbox.
 
 *** debug
 #+begin_src shell
   keg debug
 #+end_src
-Show debug info.
+Show parsed configuration and dependency information. CLI errors normally
+print a short message; set =KEGDEBUG=1= when running a command to see an Emacs
+backtrace.
 
 *** run
 #+begin_src shell
-  keg run [SCRIPT]
+  keg run SCRIPT
 #+end_src
-Run script named =SRCIPT= defined in Keg file.
+Run SCRIPT from the Keg file.
 See also [[#script][script]].
 
 ** keg Elisp package

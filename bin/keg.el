@@ -24,15 +24,19 @@
 
 ;;; Code:
 
-(setq debug-on-error t)
+(setq debug-on-error (equal (getenv "KEGDEBUG") "1"))
 (when (string= "--" (car command-line-args-left))
   (pop command-line-args-left))
 
-;; Load this copy of Keg without adding it to the project's `load-path'.
-(let ((load-path load-path))
-  (add-to-list 'load-path (expand-file-name "../" (file-name-directory load-file-name)))
-  (require 'keg))
-
-(keg-command)
+(condition-case err
+    (progn
+      ;; Load this copy of Keg without adding it to the project's load-path.
+      (let ((load-path load-path))
+        (add-to-list 'load-path (expand-file-name "../" (file-name-directory load-file-name)))
+        (require 'keg))
+      (keg-command))
+  ((debug error)
+   (message "keg: %s" (error-message-string err))
+   (kill-emacs 1)))
 
 ;;; keg.el ends here

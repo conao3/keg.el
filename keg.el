@@ -76,17 +76,61 @@ If no found the directory, returns nil."
   (let ((kegdir (keg-file-dir)))
     (when kegdir (expand-file-name "Keg" kegdir))))
 
-(defun keg-file-read ()
-  "Return sexp from Keg file search from `default-directory'.
-If no found the Keg file, returns nil."
+(defun keg-file--error (path line message)
+  "Report MESSAGE at LINE in PATH."
+  (error "%s:%d: %s" path line message))
+
+(defun keg-file--read-forms (path)
+  "Read PATH as a list of (LINE . FORM) pairs without evaluating forms."
+  (let (forms)
+    (with-temp-buffer
+      (insert-file-contents path)
+      (set-syntax-table emacs-lisp-mode-syntax-table)
+      (goto-char (point-min))
+      (while (progn (forward-comment (buffer-size)) (not (eobp)))
+        (let* ((line (line-number-at-pos))
+               (form (condition-case err
+                         (read (current-buffer))
+                       (error (keg-file--error path line (error-message-string err))))))
+          (unless (and (listp form) (ignore-errors (length form)))
+            (keg-file--error path line "Expected a list of the form (OP ...)"))
+          (push (cons line form) forms))))
+    (nreverse forms)))
+
+(defun keg-file--validate-form (path line form)
+  "Validate FORM from LINE in PATH without evaluating scripts."
+  (let ((op (car form))
+        (args (cdr form)))
+    (condition-case err
+        (cond
+         ((eq op 'source) (when args (keg-build--package-archives args)))
+         ((memq op '(package script))
+          (dolist (entry args)
+            (unless (and (consp entry) (symbolp (car entry)) (car entry)
+                         (ignore-errors (length entry)))
+              (error "Expected a named %s list, got %S" op entry))
+            (when (eq op 'package)
+              (dolist (option (cdr entry))
+                (unless (and (consp option) (symbolp (car option)) (car option))
+                  (error "Expected a package option (KEY . VALUE), got %S" option))))))
+         ((memq op '(dev-dependency disable-lint))
+          (dolist (entry args)
+            (unless (and (symbolp entry) entry)
+              (error "Expected a symbol in %s, got %S" op entry))))
+         (t (error "Unknown Keg section %S" op)))
+      (error (keg-file--error path line (error-message-string err))))))
+
+(defun keg-file-read (&optional validate)
+  "Return the parsed Keg file found from `default-directory', or nil.
+If VALIDATE is non-nil, check the syntax of each section."
   (let ((path (keg-file-path))
         sources devs packages lint-disables scripts)
     (when path
-      (dolist (elm (read (with-temp-buffer
-                           (insert-file-contents path)
-                           (format "(%s\n)" (buffer-string)))))
-        (let ((op (car elm))
-              (args (cdr elm)))
+      (dolist (location (keg-file--read-forms path))
+        (let* ((form (cdr location))
+               (op (car form))
+               (args (cdr form)))
+          (when validate (keg-file--validate-form path (car location) form))
           (cond
            ((eq 'source op)
             (dolist (elm args) (push elm sources)))
@@ -98,11 +142,11 @@ If no found the Keg file, returns nil."
             (dolist (elm args) (push elm lint-disables)))
            ((eq 'script op)
             (dolist (elm args) (push elm scripts))))))
-      `((sources . ,(nreverse (delete-dups sources)))
-        (devs . ,(nreverse (delete-dups devs)))
-        (packages . ,(nreverse (delete-dups packages)))
-        (disables . ,(nreverse (delete-dups lint-disables)))
-        (scripts . ,(nreverse (delete-dups scripts)))))))
+      (list (cons 'sources (nreverse (delete-dups sources)))
+            (cons 'devs (nreverse (delete-dups devs)))
+            (cons 'packages (nreverse (delete-dups packages)))
+            (cons 'disables (nreverse (delete-dups lint-disables)))
+            (cons 'scripts (nreverse (delete-dups scripts)))))))
 
 (defun keg-file-read-section (section)
   "Return SECTION value from Keg file."
@@ -227,10 +271,11 @@ Return value is below form:
   <req>     := (<req-pkg> <req-ver>)
   <req-pkg> := SYMBOL
   <req-ver> := LIST                   ; like `version-to-list'"
-  (let ((default-directory (or (keg-file-dir) default-directory))
-        (devs (keg-file-read-section 'devs))
-        ret)
-    (dolist (package (keg-file-read-section 'packages))
+  (let* ((default-directory (or (keg-file-dir) default-directory))
+         (config (keg-file-read))
+         (devs (keg--alist-get 'devs config))
+         ret)
+    (dolist (package (keg--alist-get 'packages config))
       (let ((name (car package)))
         (when (or (null packages) (memq name packages))
           (push (cons name
@@ -238,6 +283,41 @@ Return value is below form:
                 ret))))
     (push (cons 'keg--devs (mapcar (lambda (dev) (list dev '(0))) devs)) ret)
     (nreverse ret)))
+
+(defun keg-build--external-requirements (requirements)
+  "Return REQUIREMENTS that cannot be provided by configured local packages.
+Include external requirements of local dependencies, visiting each local
+package once even if the dependency graph contains a cycle."
+  (let ((local (keg-packages))
+        (default-directory (or (keg-file-dir) default-directory))
+        checked external)
+    (while requirements
+      (let* ((requirement (pop requirements))
+             (name (car requirement))
+             (minimum (cadr requirement)))
+        (cond
+         ((or (eq name 'emacs) (not (memq name local)))
+          (push requirement external))
+         (t
+          (let* ((file (format "%s.el" name))
+                 (previous (assq name checked))
+                 (version
+                  (if previous
+                      (cdr previous)
+                    (unless (and (file-regular-p file) (file-readable-p file))
+                      (error "Local package %s is missing its main file: %s" name file))
+                    (version-to-list
+                     (lm-with-file file
+                       (or (lm-header "package-version") (lm-version) "0"))))))
+            (when (version-list-< version minimum)
+              (error "Local package %s is version %s; version %s or newer is required"
+                          name (package-version-join version) (package-version-join minimum)))
+            (unless previous
+              (push (cons name version) checked)
+              (setq requirements
+                    (append (keg-build--get-dependency-from-elisp-file file)
+                            requirements))))))))
+    (nreverse external)))
 
 (defun keg-build--package-archives (&optional syms)
   "Return appropriate `packages-archives' using Keg sources value.
@@ -330,9 +410,10 @@ See `package-compute-transaction'."
 
 (defun keg-lint (&optional package)
   "Exec linters for PACKAGE."
-  (let ((section (keg-file-read-section 'packages))
-        (linters keg-linters)
-        (code 0))
+  (let* ((default-directory (or (keg-file-dir) default-directory))
+         (section (keg-file-read-section 'packages))
+         (linters keg-linters)
+         (code 0))
     (dolist (elm (keg-file-read-section 'disables))
       (unless (memq elm linters)
         (warn "Linter %s is disabled, but definition is missing" elm))
@@ -375,11 +456,16 @@ See `package-compute-transaction'."
   "Run script named SCRIPT defined in Keg file.
 Ignore absence of the script if IGNORE is non-nil."
   (let* ((scripts (keg-file-read-section 'scripts))
-         (form (or (keg--alist-get (intern script) scripts)
-                   (unless ignore
-                     (error "Script named `%s' does not exist" script))))
+         (entry (assq (intern script) scripts))
+         (form (if entry (cdr entry)
+                 (unless ignore
+                   (error "Script named `%s' does not exist" script))))
          (result (eval (cons #'progn form)))
-         (status (if (numberp result) result 0)))
+         (status (cond
+                  ((integerp result) result)
+                  ((numberp result)
+                   (error "Script %s returned a noninteger exit status: %S" script result))
+                  (t 0))))
     (unless (= status 0)
       (keg--princ "Script \"%s\" exit abnormally with status code %d"
                   script status))
@@ -519,7 +605,8 @@ cannot be determined."
 
 (defun keg-files (&optional package)
   "Return source files for PACKAGE, or for all configured packages."
-  (let* ((pkg (keg--argument-package-check package t))
+  (let* ((default-directory (or (keg-file-dir) default-directory))
+         (pkg (keg--argument-package-check package t))
          (packages (keg-file-read-section 'packages))
          (selected (if pkg (list (assq pkg packages)) (or packages '(nil)))))
     (delete-dups
@@ -563,13 +650,13 @@ If PACKAGE is nil, list the files of each configured package in order."
   (if (not (memq subcommand (keg-subcommands)))
       (error "Subcommand `%s' is not defined" subcommand)
     (let ((doc (documentation (keg-function subcommand))))
-      (string-match "^USAGE: keg \\(.*\\)$" doc)
-      (replace-regexp-in-string
-       "‘\\(.*\\)’" "\\1"
-       (replace-regexp-in-string
-        "Emacs" "emacs"
-        (match-string 1 doc)
-        'case)))))
+      (when (and doc (string-match "^USAGE: keg \\(.*\\)$" doc))
+        (replace-regexp-in-string
+         "‘\\(.*\\)’" "\\1"
+         (replace-regexp-in-string
+          "Emacs" "emacs"
+          (match-string 1 doc)
+          'case))))))
 
 (defvar ert-batch-backtrace-right-margin)
 
@@ -579,7 +666,7 @@ If PACKAGE is nil, list the files of each configured package in order."
   (setq package-user-dir (keg-elpa-dir))
   (setq package-gnupghome-dir (expand-file-name "gnupg" package-user-dir))
   (package-initialize)
-  (add-to-list 'load-path (expand-file-name default-directory))
+  (add-to-list 'load-path (expand-file-name (keg-file-dir)))
   (setq ert-batch-backtrace-right-margin nil))
 
 (provide 'keg)

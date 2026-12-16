@@ -73,18 +73,19 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
      "^ clean$"
      "^ clean-elc \\[PACKAGE\\]$"
      "^ debug$"
-     "^ files \\[PACKAGE\\]$"
+     "^ elisp-files \\[PACKAGE\\]$"
      "^ emacs \\[ARGS\\.\\.\\.\\]$"
      "^ eval \\[SEXP\\]$"
      "^ exec COMMAND \\[ARGS\\.\\.\\.\\]$"
      "^ files \\[PACKAGE\\]$"
-     "^ help$"
+     "^ help \\[SUBCOMMAND\\]$"
      "^ info \\[PACKAGE\\]$"
      "^ init$"
      "^ install \\[PACKAGES\\.\\.\\.\\]$"
      "^ lint \\[PACKAGE\\]$"
      "^ `?load-path'?$"                 ; Symbol is automatically quoted on Emacs 24.5>=.
-     "^ run \\[SCRIPT\\]$"
+     "^ run SCRIPT$"
+     "^ validate$"
      "^ version$")))
 
 (cort-deftest-generate keg/ansi-cl-macrolet :macroexpand
@@ -172,9 +173,9 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
              (keg-ansi 'green "baz")))))
 
 (cort-deftest-generate keg/build--package-archives :equal
-  '(((keg-build--package-archives
-      '(gnu))
-     '(("gnu" . "https://elpa.gnu.org/packages/")))
+  '(((let ((keg-archives '((gnu . "https://example.test/packages/"))))
+       (keg-build--package-archives '(gnu)))
+     '(("gnu" . "https://example.test/packages/")))
     ((keg-build--package-archives
       '((gnu . "http://elpa.zilongshanren.com/gnu/")))
      '(("gnu" . "http://elpa.zilongshanren.com/gnu/")))
@@ -204,6 +205,114 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
       (let ((status (apply #'call-process "sh" nil t nil
                            (expand-file-name "bin/keg" keg-directory) args)))
         (cons status (buffer-string))))))
+
+(defun keg-tests--cli-matches (directory status pattern &rest args)
+  "Check that Keg in DIRECTORY returns STATUS and matches PATTERN for ARGS."
+  (let ((result (apply #'keg-tests--cli directory args)))
+    (and (equal status (car result)) (not (null (string-match-p pattern (cdr result)))))))
+
+(defun keg-tests--cli-diagnostics ()
+  "Return results for metadata commands and early CLI diagnostics."
+  (let* ((directory (file-name-as-directory (make-temp-file "keg-diagnostics-" t)))
+         (default-directory directory)
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGNOINSTALL" nil)
+    (unwind-protect
+        (progn
+          (make-directory "child")
+          (with-temp-file "Keg"
+            (insert ";; First line\n(package (sample (recipe . (sample :files (\"sample*.el\"))))\n"
+                    "         (missing))\n"
+                    "(script (empty) (other (write-region \"ran\" nil \"ran\")))\n"
+                    ";; No final newline."))
+          (with-temp-file "sample.el"
+            (insert ";;; sample.el --- Sample\n;; Package-Requires: ((emacs \"24.1\"))\n"))
+          (with-temp-file "sample%extra.el")
+          (let* ((child (expand-file-name "child/" directory))
+                 (results
+                  (list (keg-tests--cli-matches child 0 "^USAGE: keg elisp-files \\[PACKAGE\\]$"
+                                                "--help" "elisp-files")
+                        (keg-tests--cli-matches child 0 "^Keg .* running on Emacs" "--version")
+                        (keg-tests--cli-matches child 0 "^Valid Keg file: .*Keg$" "validate")
+                        (keg-tests--cli-matches child 0 "^ Package: sample$" "info" "sample")
+                        (keg-tests--cli-matches child 0 "^sample%extra.el$" "files" "sample")
+                        (keg-tests--cli-matches child 1 "^keg: Usage: keg build" "build" "sample" "extra")
+                        (keg-tests--cli-matches child 1 "Package nil is not defined" "lint" "nil")
+                        (keg-tests--cli-matches child 1 "Subcommand .*unknown.* is not defined" "unknown")
+                        (keg-tests--cli-matches child 1 "expects exactly 1" "run")
+                        (zerop (car (keg-tests--cli child "run" "empty")))
+                        (not (file-exists-p "ran"))
+                        (not (file-exists-p ".keg"))
+                        (let ((default-directory child))
+                          (equal (sort (keg-files "sample") #'string<)
+                                 '("sample%extra.el" "sample.el"))))))
+            (with-temp-file "Keg"
+              (insert "(package (sample))\n\n(unknown value)\n"))
+            (setq results (append results
+                                  (list (keg-tests--cli-matches child 1 "Keg:3: Unknown Keg section" "validate")
+                                        (equal (keg-packages) '(sample)))))
+            (with-temp-file "Keg"
+              (insert ";; First line\n(package (sample)"))
+            (append results
+                    (list (keg-tests--cli-matches child 1 "^keg: .*Keg:2:" "validate")
+                          (keg-tests--cli-matches child 1 "^keg: .*Keg:2:" "files")))))
+      (delete-directory directory t))))
+
+(cort-deftest-generate keg/cli-diagnostics :equal
+  '(((keg-tests--cli-diagnostics)
+     '(t t t t t t t t t t t t t t t t t))))
+
+(defun keg-tests--local-dependencies ()
+  "Resolve a local sibling and its transitive requirement without an archive."
+  (let* ((directory (file-name-as-directory (make-temp-file "keg-local-" t)))
+         (default-directory directory)
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGINSTALLPACKAGES" nil)
+    (unwind-protect
+        (progn
+          (with-temp-file "Keg"
+            (insert "(package (app) (sibling))\n"))
+          (with-temp-file "app.el"
+            (insert ";;; app.el --- Test package\n;; Version: 1.0\n"
+                    ";; Package-Requires: ((sibling \"1.2\"))\n"))
+          (with-temp-file "sibling.el"
+            (insert ";;; sibling.el --- Local dependency\n;; Version: 1.2\n"
+                    ";; Package-Requires: ((app \"1.0\") (emacs \"24.1\"))\n"))
+          (let ((resolved (keg-build--external-requirements '((sibling (1 2)))))
+                (installed (keg-tests--cli-matches directory 0 "All dependencies already satisfied"
+                                                    "install" "app")))
+            (with-temp-file "sibling.el"
+              (insert ";;; sibling.el --- Local dependency\n;; Package-Version: 1.1\n"))
+            (list resolved installed
+                  (keg-tests--cli-matches directory 1 "version 1.1; version 1.2 or newer is required"
+                                          "install" "app"))))
+      (delete-directory directory t))))
+
+(cort-deftest-generate keg/local-dependencies :equal
+  '(((keg-tests--local-dependencies) '(((emacs (24 1))) t t))))
+
+(defun keg-tests--checkdoc-failure ()
+  "Return whether the checkdoc-only linter fails for a bad docstring."
+  (let* ((directory (file-name-as-directory (make-temp-file "keg-checkdoc-" t)))
+         (default-directory directory)
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGNOINSTALL" "t")
+    (unwind-protect
+        (progn
+          (with-temp-file "Keg"
+            (insert "(package (example))\n(disable-lint package-lint byte-compile)\n"))
+          (with-temp-file "example.el"
+            (insert ";;; example.el --- Example\n\n;;; Commentary:\n\n;;; Code:\n\n"
+                    "(defun example () \"bad sentence\" nil)\n"
+                    "(provide 'example)\n\n;;; example.el ends here\n"))
+          (keg-tests--cli-matches directory 1 "checkdoc-batch" "lint" "example"))
+      (delete-directory directory t))))
+
+(cort-deftest-generate keg/checkdoc-failure :equal
+  '(((keg-tests--checkdoc-failure) t)))
 
 (defun keg-tests--cli-round-trip ()
   "Check CLI statuses, selected recipes, and lint output isolation."
@@ -300,19 +409,22 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
      '(t t t))))
 
 (defun keg-tests--init ()
-  "Return parsed package and development dependency lists after init."
+  "Check init creates a configuration and refuses to overwrite it."
   (let* ((parent (make-temp-file "keg-init-" t))
          (default-directory (file-name-as-directory (expand-file-name "demo.el" parent))))
     (unwind-protect
         (progn
           (make-directory default-directory)
-          (list (car (keg-tests--cli default-directory "init"))
-                (keg-packages)
-                (keg-file-read-section 'devs)))
+          (let ((created (keg-tests--cli default-directory "init"))
+                (rerun (keg-tests--cli default-directory "init")))
+            (list (car created)
+                  (car rerun)
+                  (keg-packages)
+                  (keg-file-read-section 'devs))))
       (delete-directory parent t))))
 
 (cort-deftest-generate keg/init :equal
-  '(((keg-tests--init) '(0 (demo) (cort)))))
+  '(((keg-tests--init) '(0 1 (demo) (cort)))))
 
 (defun keg-tests--mode ()
   "Return font-lock faces and indentation from a Keg buffer."

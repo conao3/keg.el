@@ -76,14 +76,18 @@
   (unless noninteractive
     (error "`keg-lint--checkdoc-batch' is to be used only with --batch"))
   (require 'checkdoc)
-  (let ((checkdoc-diagnostic-buffer "*warn*"))
-    (mapc
-     ;; Copied from `checkdoc-file'
-     (lambda (file)
-       (with-current-buffer (find-file-noselect file)
-         (checkdoc-current-buffer t)))
-     command-line-args-left)
-    (kill-emacs (if (get-buffer "*Warnings*") 1 0))))
+  (let ((checkdoc-diagnostic-buffer (generate-new-buffer-name " *keg-checkdoc*")))
+    (dolist (file command-line-args-left)
+      (with-current-buffer (find-file-noselect file)
+        (checkdoc-current-buffer t)))
+    (kill-emacs
+     (if (and (get-buffer checkdoc-diagnostic-buffer)
+              (with-current-buffer checkdoc-diagnostic-buffer
+                (save-excursion
+                  (goto-char (point-min))
+                  (re-search-forward "^[^\n]+:[0-9]+:" nil t))))
+         1
+       0))))
 
 (provide 'keg-lint)
 ;;; keg-lint.el ends here

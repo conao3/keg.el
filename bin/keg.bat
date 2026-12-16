@@ -7,4 +7,4 @@ if not defined EMACS (
    set emacs=emacs
 )
 
-%emacs% emacs --batch -l %~dp0keg -- %*
+"%emacs%" --batch --no-site-file -l "%~dp0keg.el" -- %*

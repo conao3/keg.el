@@ -32,25 +32,30 @@
 
 (defvar keg-version)
 
-(defun keg--argument-count-check (num-min num-max subcommand args)
-  "Check number of ARGS range NUM-MIN to NUM-MAX in SUBCOMMAND.
-Meaning of -1 is no restriction."
-  (let ((num (length args)))
-    (unless (and (or (= -1 num-min)
-                     (<= num-min num))
-                 (or (= -1 num-max)
-                     (<= num num-max)))
-      (let ((usage (keg-argument-usage subcommand)))
-        (error (concat
-                "USAGE: keg"
-                (format " %s" (if usage usage subcommand))
-                "\n\n"
-                (format "The `%s' subcommand expects %s to %s arguments
-but currently %s arguments have been specified"
-                        subcommand
-                        (if (not (= -1 num-min)) num-min 0)
-                        (if (not (= -1 num-max)) num-max 'inf)
-                        num)))))))
+(defconst keg--command-arity
+  '((build 0 1) (clean 0 0) (clean-elc 0 1) (debug 0 0)
+    (elisp-files 0 1) (exec 1 nil) (files 0 1) (help 0 1)
+    (info 0 1) (init 0 0) (lint 0 1) (load-path 0 0)
+    (run 1 1) (validate 0 0) (version 0 0))
+  "Minimum and maximum argument counts for built-in commands.")
+
+(defun keg--check-command-arity (subcommand args)
+  "Check that ARGS has the right length for SUBCOMMAND."
+  (let ((limits (assq subcommand keg--command-arity))
+        (count (length args)))
+    (when limits
+      (let ((min (nth 1 limits))
+            (max (nth 2 limits)))
+        (when (or (< count min) (and max (> count max)))
+          (error "Usage: keg %s\nThe %s command expects %s; got %d argument(s)"
+                      (or (keg-argument-usage subcommand) subcommand)
+                      subcommand
+                      (cond
+                       ((null max) (format "at least %d argument(s)" min))
+                       ((= min max) (format "exactly %d argument(s)" min))
+                       ((zerop min) (format "at most %d argument(s)" max))
+                       (t (format "%d to %d arguments" min max)))
+                      count))))))
 
 (defun keg--argument-package-check (package &optional allow-nil)
   "Check PACKAGE is one of defined packages.
@@ -59,47 +64,49 @@ If ALLOW-NIL is non-nil, accept a nil PACKAGE."
   (let ((packages (keg-packages))
         (pkg (if (stringp package) (intern package) package)))
     (cond
-     ((memq pkg packages) pkg)
-     ((and (null pkg) allow-nil) nil)
-     (t (error "Package %s is not defined.  Choose from %s" pkg packages)))))
+     ((and pkg (memq pkg packages)) pkg)
+     ((and (null package) allow-nil) nil)
+     (packages
+      (error "Package %s is not defined.  Choose from: %s"
+                  package (mapconcat #'symbol-name packages ", ")))
+     (t (error "Package %s is not defined.  No packages are configured" package)))))
 
-(defun keg-command-help (&rest args)
-  "Show this help.
-ARGS is CLI arguments.
+(defun keg-command-help (&optional subcommand)
+  "Show general help or help for SUBCOMMAND.
 
-USAGE: keg help"
-  (keg--argument-count-check 0 0 'help args)
-  (keg--princ
-   "USAGE: keg [SUBCOMMAND] [OPTIONS...]
+USAGE: keg help [SUBCOMMAND]"
+  (if subcommand
+      (let ((op (intern subcommand)))
+        (unless (memq op (keg-subcommands))
+          (error "Subcommand '%s' is not defined.  Run 'keg help'" subcommand))
+        (keg--princ "USAGE: keg %s" (or (keg-argument-usage op) op))
+        (keg--princ)
+        (keg--princ "%s" (keg-usage op)))
+    (keg--princ
+     "USAGE: keg [SUBCOMMAND] [OPTIONS...]
 
 Modern Elisp package development system.
 
 SUBCOMMANDS:")
-  (dolist (elm (keg-subcommands))
-    (let ((usage (keg-usage elm))
-          (argument-usage (keg-argument-usage elm)))
-      (keg--princ (format " %s" (if argument-usage argument-usage elm)))
-      (keg--princ (keg--indent 5 usage)))))
+    (dolist (op (keg-subcommands))
+      (keg--princ " %s" (or (keg-argument-usage op) op))
+      (keg--princ "%s" (keg--indent 5 (keg-usage op))))))
 
-(defun keg-command-version (&rest args)
+(defun keg-command-version ()
   "Show `keg' version.
-ARGS is CLI arguments
 
 USAGE: keg version"
-  (keg--argument-count-check 0 0 'version args)
   (keg--princ
    (format "Keg %s running on Emacs %s"
            keg-version
            emacs-version)))
 
-(defun keg-command-init (&rest args)
+(defun keg-command-init ()
   "Create Keg template file.
-ARGS is CLI argument.
 
 USAGE: keg init"
-  (keg--argument-count-check 0 0 'init args)
-  (when (file-exists-p "Keg")
-    (error "Keg file already exists.  Do nothing"))
+  (when (or (file-exists-p "Keg") (file-symlink-p "Keg"))
+    (error "Keg file already exists"))
   (let ((name (replace-regexp-in-string
                "\\.el\\'" ""
                (file-name-nondirectory (directory-file-name default-directory)))))
@@ -107,9 +114,9 @@ USAGE: keg init"
                  (not (member name '("nil" "t"))))
       (setq name "my-package")
       (keg--princ "Replace my-package with your package name in Keg"))
-    (with-temp-file "Keg"
-      (insert (format "(source gnu melpa)\n\n(package\n (%s))\n\n(dev-dependency cort)\n"
-                      name))))
+    (write-region
+     (format "(source gnu melpa)\n\n(package\n (%s))\n\n(dev-dependency cort)\n" name)
+     nil "Keg" nil 'silent nil 'excl))
   (keg--princ "Created Keg file"))
 
 (defun keg-command-install (&rest args)
@@ -117,7 +124,6 @@ USAGE: keg init"
 ARGS is CLI argument.
 
 USAGE: keg install [PACKAGES...]"
-  (keg--argument-count-check -1 -1 'install args)
   (keg--princ "Install dependencies")
   (let* ((selection (or args (split-string (or (getenv "KEGINSTALLPACKAGES") ""))))
          (packages (mapcar #'keg--argument-package-check selection))
@@ -142,14 +148,14 @@ USAGE: keg install [PACKAGES...]"
                              `(,pkg ,(package-version-join ver))))
                          (keg--alist-get 'keg--devs reqinfo))))
     (keg-around-script install
-      (keg-build--resolve-dependency (apply #'append (mapcar #'cdr reqinfo))))))
+      (keg-build--resolve-dependency
+       (keg-build--external-requirements (apply #'append (mapcar #'cdr reqinfo)))))))
 
 (defun keg-command-exec (&rest args)
   "Exec COMMAND with appropriate environment variables.
 ARGS is list of string.
 
 USAGE: keg exec COMMAND [ARGS...]"
-  (keg--argument-count-check 1 -1 'exec args)
   (when (member (car args) '("emacs" "Emacs"))
     (setq args (cons (keg-emacs-executable) (cdr args))))
   (keg-around-script exec
@@ -160,7 +166,6 @@ USAGE: keg exec COMMAND [ARGS...]"
 Exec Emacs with ARGS.
 
 USAGE: keg Emacs [ARGS...]"
-  (keg--argument-count-check -1 -1 'emacs args)
   (keg-around-script emacs
     (apply #'keg-command-exec "emacs" args)))
 
@@ -169,7 +174,6 @@ USAGE: keg Emacs [ARGS...]"
 ARGS are (separated) SEXP.
 
 USAGE: keg eval [SEXP]"
-  (keg--argument-count-check -1 -1 'eval args) ; sexp is separated
   (when args
     (keg-around-script eval
       (keg-command-exec "emacs" "--batch" "--no-site-file"
@@ -180,7 +184,6 @@ USAGE: keg eval [SEXP]"
 ARGS first value is specified package.
 
 USAGE: keg lint [PACKAGE]"
-  (keg--argument-count-check -1 1 'lint args)
   (keg-around-script lint
     (let ((pkg (keg--argument-package-check (car args) 'allow)))
       (keg-lint pkg))))
@@ -190,7 +193,6 @@ USAGE: keg lint [PACKAGE]"
 ARGS first value is specified package.
 
 USAGE: keg build [PACKAGE]"
-  (keg--argument-count-check -1 1 'build args)
   (keg-around-script build
     (let ((status 0))
       (dolist (file (keg-elisp-files (car args)))
@@ -205,7 +207,6 @@ USAGE: keg build [PACKAGE]"
 ARGS first value is specified package.
 
 USAGE: keg clean-elc [PACKAGE]"
-  (keg--argument-count-check -1 1 'clean-elc args)
   (keg-around-script clean-elc
     (let ((pkg (keg--argument-package-check (car args) 'allow)))
       (dolist (file (keg-elisp-files pkg))
@@ -214,150 +215,125 @@ USAGE: keg clean-elc [PACKAGE]"
             (keg--princ (format "Removing %s..." elc))
             (delete-file elc)))))))
 
-(defun keg-command-clean (&rest args)
+(defun keg-command-clean ()
   "Clean `.elc' files and `.keg' sandbox.
-ARGS is CLI argument.
 
 USAGE: keg clean"
-  (keg--argument-count-check 0 0 'clean args)
   (keg-around-script clean
     (when (or (file-directory-p ".keg") (file-symlink-p ".keg"))
       (keg--princ "Removing .keg...")
       (delete-directory ".keg" 'recursive))
     (keg-command-clean-elc)))
 
+(defun keg--format-requirements (requirements)
+  "Format REQUIREMENTS with printable versions."
+  (mapcar (lambda (requirement)
+            (list (car requirement) (package-version-join (cadr requirement))))
+          requirements))
+
+(defun keg--print-package-info (&optional package)
+  "Print metadata for PACKAGE, or for all configured packages."
+  (let ((section (keg-file-read-section 'packages))
+        (reqinfo (keg-build--project-requirements (when package (list package)))))
+    (dolist (entry (if package (list (assq package section)) section))
+      (let ((name (car entry)))
+        (keg--princ " Package: %s" name)
+        (keg--princ "     Recipe: %s" (keg--alist-get 'recipe (cdr entry)))
+        (keg--princ "     Dependency: %s"
+                    (keg--format-requirements (keg--alist-get name reqinfo)))))
+    (keg--princ " DevDependency: %s"
+                (keg--format-requirements (keg--alist-get 'keg--devs reqinfo)))))
+
 (defun keg-command-info (&rest args)
-  "Show PACKAGE information.
-ARGS first value is specified package.
+  "Show package information.
+ARGS optionally names one package.
 
 USAGE: keg info [PACKAGE]"
-  (keg--argument-count-check -1 1 'info args)
-  (let ((reqinfo (keg-build--get-dependency-from-keg-file))
-        (section (keg-file-read-section 'packages))
-        (pkg (keg--argument-package-check (car args) 'allow)))
-    (when (and pkg (not (keg--alist-get pkg section)))
-      (error "%s is not defined.  PACKAGE should one of %s" pkg (keg-packages)))
-    (dolist (info (if (not pkg)
-                      section
-                    (list (assoc pkg section))))
-      (let* ((name (car info))
-             (alist (cdr info))
-             (reqs (keg--alist-get name reqinfo)))
-        (keg--princ (format " Package: %s" name))
-        (keg--princ (format "     Recipe: %s" (keg--alist-get 'recipe alist)))
-        (keg--princ (format "     Dependency: %s"
-                            (mapcar
-                             (lambda (elm)
-                               (let ((pkg (car elm))
-                                     (ver (cadr elm)))
-                                 `(,pkg ,(package-version-join ver))))
-                             reqs)))))
-    (keg--princ (format " DevDependency: %s"
-                        (mapcar
-                         (lambda (elm)
-                           (let ((pkg (car elm))
-                                 (ver (cadr elm)))
-                             `(,pkg ,(package-version-join ver))))
-                         (keg--alist-get 'keg--devs reqinfo))))))
+  (keg--print-package-info (keg--argument-package-check (car args) t)))
 
-(defun keg-command-load-path (&rest args)
+(defun keg-command-validate ()
+  "Validate the Keg file without installing dependencies or running scripts.
+
+USAGE: keg validate"
+  (keg-file-read t)
+  (keg--princ "Valid Keg file: %s" (keg-file-path)))
+
+(defun keg-command-load-path ()
   "Show Emacs appropriate `load-path' same format as PATH.
-ARGS is CLI argument.
 
 USAGE: keg `load-path'"
-  (keg--argument-count-check 0 0 'load-path args)
-  (keg--princ (keg-load-path)))
+  (keg--princ "%s" (keg-load-path)))
 
 (defun keg-command-files (&rest args)
   "Show files associated with PACKAGE.
 ARGS is specified package.
 
 USAGE: keg files [PACKAGE]"
-  (keg--argument-count-check -1 1 'files args)
   (let ((pkg (keg--argument-package-check (car args) 'allow)))
     (dolist (elm (keg-files pkg))
-      (keg--princ elm))))
+      (keg--princ "%s" elm))))
 
 (defun keg-command-elisp-files (&rest args)
   "Show Elisp files associated with PACKAGE.
 ARGS is specified package.
 
-USAGE: keg files [PACKAGE]"
-  (keg--argument-count-check -1 1 'files args)
+USAGE: keg elisp-files [PACKAGE]"
   (let ((pkg (keg--argument-package-check (car args) 'allow)))
     (dolist (elm (keg-elisp-files pkg))
-      (keg--princ elm))))
+      (keg--princ "%s" elm))))
 
-(defun keg-command-debug (&rest args)
+(defun keg-command-debug ()
   "Show debug information.
-ARGS is CLI argument.
 
 USAGE: keg debug"
-  (keg--argument-count-check 0 0 'debug args)
   (keg--princ "Keg debug information")
-  (let ((reqinfo (keg-build--get-dependency-from-keg-file)))
-    (dolist (info (keg-file-read-section 'packages))
-      (let* ((name (car info))
-             (alist (cdr info))
-             (reqs (keg--alist-get name reqinfo)))
-        (keg--princ (format " Package: %s" name))
-        (keg--princ (format "     Recipe: %s" (keg--alist-get 'recipe alist)))
-        (keg--princ (format "     Dependency: %s"
-                            (mapcar
-                             (lambda (elm)
-                               (let ((pkg (car elm))
-                                     (ver (cadr elm)))
-                                 `(,pkg ,(package-version-join ver))))
-                             reqs)))))
-    (keg--princ (format " DevDependency: %s"
-                        (mapcar
-                         (lambda (elm)
-                           (let ((pkg (car elm))
-                                 (ver (cadr elm)))
-                             `(,pkg ,(package-version-join ver))))
-                         (keg--alist-get 'keg--devs reqinfo)))))
+  (keg--print-package-info)
   (keg--princ " Keg file: %s" (keg-file-path))
   (keg--princ " Keg file parsed")
-  (keg--princ (keg--indent 5 (pp-to-string (keg-file-read)))))
+  (keg--princ "%s" (keg--indent 5 (pp-to-string (keg-file-read)))))
 
 (defun keg-command-run (&rest args)
-  "Run script named SRCIPT defined in Keg file.
-ARGS is name of script.
+  "Run the script named by ARGS.
 
-USAGE: keg run [SCRIPT]"
-  (keg--argument-count-check 1 1 'run args)
-  (kill-emacs (keg-run-script (car args))))
+USAGE: keg run SCRIPT"
+  (keg-run-script (car args)))
 
 (defvar keg-global-commands '(init help version debug)
   "List of commands that don't require a Keg file.")
 
-(defvar keg-no-install-commands `(,@keg-global-commands
-                                  install clean clean-elc info run)
+(defconst keg--metadata-commands '(elisp-files files info validate)
+  "Project commands that do not initialize the sandbox.")
+
+(defvar keg-no-install-commands
+  (append keg-global-commands keg--metadata-commands '(install clean clean-elc run))
   "List of commands that don't require dependency installation.")
 
-
 (defun keg-command ()
-  "Init `keg' and exec subcommand."
+  "Initialize Keg and run a subcommand."
   (unless noninteractive
-    (error "`keg-command' is to be used only with --batch"))
-  (let* ((opraw (car command-line-args-left))
-         (op (if opraw
-                 (intern opraw)
-               (if (keg-file-dir) 'install 'help)))
-         (args (cdr command-line-args-left))
+    (error "Use keg-command only with --batch"))
+  (let* ((opraw (pop command-line-args-left))
+         (args command-line-args-left)
+         (op (cond
+              ((equal opraw "--help") 'help)
+              ((equal opraw "--version") 'version)
+              (opraw (intern opraw))
+              ((keg-file-dir) 'install)
+              (t 'help)))
          (global (memq op keg-global-commands))
          (project (unless global (keg-file-dir)))
          (default-directory (or project default-directory)))
+    (setq command-line-args-left nil)
     (unless (memq op (keg-subcommands))
-      (keg-command-help)
-      (error "Subcommand `%s' is not defined" op))
+      (error "Subcommand '%s' is not defined.  Run 'keg help'" op))
+    (keg--check-command-arity op args)
     (unless global
       (unless project
-        (keg--princ "Missing Keg file")
-        (keg--princ "Keg file is required to exec `%s' command" op)
-        (keg--princ "Exec `keg init' to create Keg file")
-        (kill-emacs 1))
-      (keg-initialize))
+        (error "The %s command needs a Keg file.  Run 'keg init' to create one" op))
+      (when (and args (memq op '(build clean-elc elisp-files files info lint)))
+        (keg--argument-package-check (car args)))
+      (unless (memq op keg--metadata-commands)
+        (keg-initialize)))
     (unless (keg--no-install-p op keg-no-install-commands)
       (make-directory user-emacs-directory 'parent)
       (let ((status
