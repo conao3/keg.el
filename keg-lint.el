@@ -80,14 +80,16 @@
     (dolist (file command-line-args-left)
       (with-current-buffer (find-file-noselect file)
         (checkdoc-current-buffer t)))
-    (kill-emacs
-     (if (and (get-buffer checkdoc-diagnostic-buffer)
-              (with-current-buffer checkdoc-diagnostic-buffer
-                (save-excursion
-                  (goto-char (point-min))
-                  (re-search-forward "^[^\n]+:[0-9]+:" nil t))))
-         1
-       0))))
+    (let ((failed
+           (and (get-buffer checkdoc-diagnostic-buffer)
+                (with-current-buffer checkdoc-diagnostic-buffer
+                  (save-excursion
+                    (goto-char (point-min))
+                    (re-search-forward "^[^\n]+:[0-9]+:" nil t))))))
+      (when failed
+        (with-current-buffer checkdoc-diagnostic-buffer
+          (princ (buffer-string))))
+      (kill-emacs (if failed 1 0)))))
 
 (provide 'keg-lint)
 ;;; keg-lint.el ends here
