@@ -124,10 +124,12 @@ USAGE: keg init"
 ARGS is CLI argument.
 
 USAGE: keg install [PACKAGES...]"
-  (keg--princ "Install dependencies")
   (let* ((selection (or args (split-string (or (getenv "KEGINSTALLPACKAGES") ""))))
          (packages (mapcar #'keg--argument-package-check selection))
          (reqinfo (keg-build--project-requirements packages)))
+    (when user-emacs-directory
+      (make-directory user-emacs-directory 'parent))
+    (keg--princ "Install dependencies")
     (dolist (info reqinfo)
       (let ((name (car info))
             (reqs (cdr info)))
@@ -151,23 +153,45 @@ USAGE: keg install [PACKAGES...]"
       (keg-build--resolve-dependency
        (keg-build--external-requirements (apply #'append (mapcar #'cdr reqinfo)))))))
 
+(defun keg--ensure-installed (op &optional package)
+  "Install dependencies for OP unless inhibited.
+When PACKAGE is non-nil and KEGINSTALLPACKAGES is unset, install only PACKAGE.
+Return 0 when installation succeeds or is skipped, or the nonzero exit status."
+  (if (keg--no-install-p op keg-no-install-commands)
+      0
+    (let ((status
+           (apply #'keg-command-install
+                  (when (and package (not (getenv "KEGINSTALLPACKAGES")))
+                    (list package)))))
+      (if (integerp status) status 0))))
+
+(defun keg--exec (args)
+  "Run ARGS with Keg environment and exec hooks."
+  (when (member (car args) '("emacs" "Emacs"))
+    (setq args (cons (keg-emacs-executable) (cdr args))))
+  (keg-around-script exec
+    (keg-shell args)))
+
 (defun keg-command-exec (&rest args)
   "Exec COMMAND with appropriate environment variables.
 ARGS is list of string.
 
 USAGE: keg exec COMMAND [ARGS...]"
-  (when (member (car args) '("emacs" "Emacs"))
-    (setq args (cons (keg-emacs-executable) (cdr args))))
-  (keg-around-script exec
-    (keg-shell args)))
+  (let ((status (keg--ensure-installed 'exec)))
+    (if (/= 0 status)
+        status
+      (keg--exec args))))
 
 (defun keg-command-emacs (&rest args)
   "Exec Emacs with appropriate environment variables.
 Exec Emacs with ARGS.
 
 USAGE: keg Emacs [ARGS...]"
-  (keg-around-script emacs
-    (apply #'keg-command-exec "emacs" args)))
+  (let ((status (keg--ensure-installed 'emacs)))
+    (if (/= 0 status)
+        status
+      (keg-around-script emacs
+        (keg--exec (cons "emacs" args))))))
 
 (defun keg-command-eval (&rest args)
   "Eval SEXP via batch Emacs with appropriate environment variables.
@@ -175,32 +199,42 @@ ARGS are (separated) SEXP.
 
 USAGE: keg eval [SEXP]"
   (when args
-    (keg-around-script eval
-      (keg-command-exec "emacs" "--batch" "--no-site-file"
-                        (format "--eval=%s" (keg--string-join args " "))))))
+    (let ((status (keg--ensure-installed 'eval)))
+      (if (/= 0 status)
+          status
+        (keg-around-script eval
+          (keg--exec (list "emacs" "--batch" "--no-site-file"
+                           (format "--eval=%s" (keg--string-join args " ")))))))))
 
 (defun keg-command-lint (&rest args)
   "Exec linters for PACKAGE.
 ARGS first value is specified package.
 
 USAGE: keg lint [PACKAGE]"
-  (keg-around-script lint
-    (let ((pkg (keg--argument-package-check (car args) 'allow)))
-      (keg-lint pkg))))
+  (let* ((pkg (keg--argument-package-check (car args) 'allow))
+         (status (keg--ensure-installed 'lint pkg)))
+    (if (/= 0 status)
+        status
+      (keg-around-script lint
+        (keg-lint pkg)))))
 
 (defun keg-command-build (&rest args)
   "Byte compile for PACKAGE.
 ARGS first value is specified package.
 
 USAGE: keg build [PACKAGE]"
-  (keg-around-script build
-    (let ((status 0))
-      (dolist (file (keg-elisp-files (car args)))
-        (unless (if (fboundp 'byte-recompile-file)
-                    (byte-recompile-file file 'force 0)
-                  (byte-compile-file file))
-          (setq status 1)))
-      status)))
+  (let* ((pkg (keg--argument-package-check (car args) 'allow))
+         (status (keg--ensure-installed 'build pkg)))
+    (if (/= 0 status)
+        status
+      (keg-around-script build
+        (let ((build-status 0))
+          (dolist (file (keg-elisp-files pkg))
+            (unless (if (fboundp 'byte-recompile-file)
+                        (byte-recompile-file file 'force 0)
+                      (byte-compile-file file))
+              (setq build-status 1)))
+          build-status)))))
 
 (defun keg-command-clean-elc (&rest args)
   "Clean `.elc' files.
@@ -262,7 +296,10 @@ USAGE: keg validate"
   "Show Emacs appropriate `load-path' same format as PATH.
 
 USAGE: keg `load-path'"
-  (keg--princ "%s" (keg-load-path)))
+  (let ((status (keg--ensure-installed 'load-path)))
+    (if (/= 0 status)
+        status
+      (keg--princ "%s" (keg-load-path)))))
 
 (defun keg-command-files (&rest args)
   "Show files associated with PACKAGE.
@@ -334,14 +371,6 @@ USAGE: keg run SCRIPT"
         (keg--argument-package-check (car args)))
       (unless (memq op keg--metadata-commands)
         (keg-initialize)))
-    (unless (keg--no-install-p op keg-no-install-commands)
-      (make-directory user-emacs-directory 'parent)
-      (let ((status
-             (apply #'keg-command-install
-                    (when (and args (memq op '(build lint))
-                               (not (getenv "KEGINSTALLPACKAGES")))
-                      (list (car args))))))
-        (unless (= 0 status) (kill-emacs status))))
     (let ((status (apply (keg-function op) args)))
       (when (integerp status) (kill-emacs status)))))
 
