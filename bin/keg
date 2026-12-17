@@ -1,6 +1,19 @@
 #!/bin/sh
-case $0 in
-    */*) keg_bindir=${0%/*} ;;
+keg_script=$0
+while [ -L "$keg_script" ]; do
+    case $keg_script in
+        */*) keg_dir=${keg_script%/*} ;;
+        *) keg_dir=. ;;
+    esac
+    keg_target=$(readlink "$keg_script") || break
+    [ -n "$keg_target" ] || break
+    case $keg_target in
+        /*) keg_script=$keg_target ;;
+        *) keg_script=$keg_dir/$keg_target ;;
+    esac
+done
+case $keg_script in
+    */*) keg_bindir=${keg_script%/*} ;;
     *) keg_bindir=. ;;
 esac
 exec "${EMACS:-emacs}" --batch --no-site-file -l "$keg_bindir/keg.el" -- "$@"

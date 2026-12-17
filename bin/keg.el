@@ -32,7 +32,8 @@
     (progn
       ;; Load this copy of Keg without adding it to the project's load-path.
       (let ((load-path load-path))
-        (add-to-list 'load-path (expand-file-name "../" (file-name-directory load-file-name)))
+        (add-to-list 'load-path
+                     (expand-file-name "../" (file-name-directory (file-truename load-file-name))))
         (require 'keg))
       (keg-command))
   ((debug error)
