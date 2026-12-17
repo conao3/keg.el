@@ -13,20 +13,24 @@
 - [[#install][Install]]
 - [[#usage][Usage]]
   - [[#keg-executable][keg executable]]
+    - [[#build][build]]
+    - [[#clean][clean]]
+    - [[#clean-elc][clean-elc]]
+    - [[#debug][debug]]
+    - [[#elisp-files][elisp-files]]
     - [[#emacs][emacs]]
+    - [[#eval][eval]]
     - [[#exec][exec]]
     - [[#files][files]]
-    - [[#elisp-files][elisp-files]]
+    - [[#help][help]]
     - [[#info][info]]
     - [[#init][init]]
     - [[#install][install]]
     - [[#lint][lint]]
     - [[#load-path][load-path]]
-    - [[#version][version]]
-    - [[#help][help]]
-    - [[#validate][validate]]
-    - [[#debug][debug]]
     - [[#run][run]]
+    - [[#validate][validate]]
+    - [[#version][version]]
   - [[#keg-emacs-package][keg Emacs package]]
   - [[#keg-mode-emacs-major-mode][keg-mode Emacs major-mode]]
   - [[#keg-ansi-library][keg-ansi library]]
@@ -45,15 +49,35 @@ Modern Elisp package development system.
 Keg is 100% Elisp project and it developed as alternative to [[https://github.com/cask/cask][Cask]].
 
 * Install
+Keg is a command-line tool (written in Emacs Lisp, without Python or Node.js)
+plus companion Emacs Lisp packages.
+
+To install the =keg= CLI:
+
 #+begin_src shell
-  git clone https://github.com/conao3/keg.el.git .keg
-  PATH=$HOME/.keg/bin:$PATH
+  git clone https://github.com/conao3/keg.el.git ~/.keg
+  export PATH="$HOME/.keg/bin:$PATH"
 #+end_src
+
+Or run directly with Nix:
+
+#+begin_src shell
+  nix run github:conao3/keg.el -- version
+#+end_src
+
+To install the Emacs Lisp packages (=keg=, =keg-mode=, and =flycheck-keg=) from
+MELPA:
 
 #+begin_src emacs-lisp
   (leaf keg :ensure t)
   (leaf keg-mode :ensure t)
+  (leaf flycheck-keg :ensure t)
 #+end_src
+
+Note: Installing =keg= from MELPA only installs the Elisp library. Use the
+=bin/keg= launcher (via =git clone= or Nix) to run =keg= from the command line.
+Keg is tested on Linux and macOS (Emacs 24.5+). On Windows, =bin/keg.bat= is
+provided on a best-effort basis and WSL2 is recommended.
 
 * Usage
 This repository includes =keg= executable, =keg= Elisp package, =keg-mode= Emacs major-mode.
@@ -88,6 +112,7 @@ arguments The mapping between symbols and URLs is as follows.
   '((gnu . "https://elpa.gnu.org/packages/")
     (org . "https://orgmode.org/elpa/")
     (melpa . "https://melpa.org/packages/")
+    (nongnu . "https://elpa.nongnu.org/nongnu/")
     (celpa . "https://celpa.conao3.com/packages/"))
   "Alist for symbol to ELPA url.")
 #+end_src
@@ -108,7 +133,7 @@ Its value should be string which is =read= to list set to =keg-archives=.
 *** package
 A =package= can also contain more details about the package.
 #+begin_src emacs-lisp
-(The package
+(package
  ({package-symbol}
   {package-args}...)
  ...)
@@ -151,7 +176,7 @@ package development like =buttercup= or =ert=.
 #+end_src
 
 *** script
-=script= defines sexp evaluated by =keg script [SCRIPT-NAME]=.
+=script= defines sexp evaluated by =keg run SCRIPT=.
 #+begin_src emacs-lisp
   (script
    ({script-name}
@@ -183,7 +208,11 @@ An integer result becomes the exit status. A nonnumeric result is treated as suc
                "keg build"
                ;; You can use different style COMMAND in one `keg-shell'
                '("keg" "run" "test")
-               "keg-clean-elc"))
+               "keg clean-elc"))
+
+   ;; Run an external linter such as Elsa (with `(dev-dependency elsa)')
+   (elsa
+    (keg-shell "keg exec emacs --batch -l elsa -f elsa-run-files-and-exit"))
 
    (build-keg-mode
     (keg-shell "KEGINSTALLPACKAGES=\"keg-mode\" keg build keg-mode"))
@@ -256,13 +285,15 @@ $ keg build
 Compiling /home/conao/dev/repos/keg.el/flycheck-keg.el...
 Compiling /home/conao/dev/repos/keg.el/keg.el...
 Compiling /home/conao/dev/repos/keg.el/keg-ansi.el...
-Compiling /home/conao/dev/repos/keg.el/keg-cli.el...
+Compiling /home/conao/dev/repos/keg.el/keg-command.el...
+Compiling /home/conao/dev/repos/keg.el/keg-lint.el...
 Compiling /home/conao/dev/repos/keg.el/keg-mode.el...
 
 $ keg build keg
 Compiling /home/conao/dev/repos/keg.el/keg.el...
 Compiling /home/conao/dev/repos/keg.el/keg-ansi.el...
-Compiling /home/conao/dev/repos/keg.el/keg-cli.el...
+Compiling /home/conao/dev/repos/keg.el/keg-command.el...
+Compiling /home/conao/dev/repos/keg.el/keg-lint.el...
 
 $ keg build keg-mode
 Compiling /home/conao/dev/repos/keg.el/keg-mode.el...
@@ -284,11 +315,35 @@ Install dependencies
 #+end_src
 
 ** keg executable
+*** build
+#+begin_src shell
+  keg build [PACKAGE]
+#+end_src
+Byte-compile the Emacs Lisp files of PACKAGE, or of all configured packages.
+
+*** clean
+#+begin_src shell
+  keg clean
+#+end_src
+Remove the =.keg= sandbox directory and compiled =.elc= files.
+
+*** clean-elc
+#+begin_src shell
+  keg clean-elc [PACKAGE]
+#+end_src
+Remove compiled =.elc= files for PACKAGE, or for all configured packages.
+
 *** emacs
 #+begin_src shell
   keg emacs [ARGS...]
 #+end_src
 Exec Emacs with given args, with the appropriate environment (see =keg exec=).
+
+*** eval
+#+begin_src shell
+  keg eval [SEXP]
+#+end_src
+Evaluate SEXP in batch Emacs with the project =load-path=.
 
 *** exec
 #+begin_src shell
@@ -591,32 +646,52 @@ We welcome PR!
 *** Require tools for testing
 - keg
   #+begin_src shell
-    cd ~/
-    hub clone conao3/keg .keg
+    git clone https://github.com/conao3/keg.el.git ~/.keg
     export PATH="$HOME/.keg/bin:$PATH"
   #+end_src
 
 *** Running test
-Below operation flow is recommended.
 #+begin_src shell
-  make                              # Install git-hooks in local .git
-
-  git branch [feature-branch]       # Create branch named [feature-branch]
-  git checkout [feature-branch]     # Checkout branch named [feature-branch]
-
-  # <edit loop>
-  emacs keg.el                      # Edit something you want
-
-  make test                         # Test keg via multi version Emacs
-  git commit -am "brabra"           # Commit (auto-run test before commit)
-  # </edit loop>
-
-  hub fork                          # Create fork at GitHub
-  git push [user] [feature-branch]  # Push feature-branch to your fork
-  hub pull-request                  # Create pull-request
+  make lint   # Run package-lint, byte-compile, and checkdoc
+  make test   # Run the keg test suite
+  make check  # Run both lint and test
 #+end_src
 
 ** Migration
+*** Migrating from Cask
+Keg uses its own =Keg= configuration file rather than reading =Cask= files, and
+does not include an automatic converter. Dependencies are resolved directly from
+the ELPA/MELPA archives listed in =(source ...)= (using Emacs' built-in
+=package.el=), and packages are installed into a per-Emacs-version sandbox under
+=.keg/<emacs-version>/elpa/=.
+
+Unlike Cask, Keg is implemented in Emacs Lisp and does not require Python, and
+it supports multiple packages in a single repository via MELPA-compatible
+=:files= recipes.
+
+Equivalent =Cask= and =Keg= files:
+
+#+begin_src emacs-lisp
+  ;; Cask
+  (source gnu)
+  (source melpa)
+
+  (package-file "my-pkg.el")
+
+  (development
+   (depends-on "cort"))
+#+end_src
+
+#+begin_src emacs-lisp
+  ;; Keg
+  (source gnu melpa)
+
+  (package
+   (my-pkg
+    (recipe . (my-pkg :fetcher github :repo "user/my-pkg.el"))))
+
+  (dev-dependency cort)
+#+end_src
 
 ** License
 #+begin_example
