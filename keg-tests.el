@@ -25,8 +25,11 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'cort)
 (require 'keg)
+
+(defvar eshell-directory-name)
 
 (defsubst keg-tests--string-trim-right (string &optional regexp)
   "Trim STRING of trailing string matching REGEXP.
@@ -273,7 +276,7 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
     (unwind-protect
         (progn
           (with-temp-file "Keg"
-            (insert "(package (app) (sibling))\n"))
+            (insert "(package (app) (sibling))\n(dev-dependency sibling)\n"))
           (with-temp-file "app.el"
             (insert ";;; app.el --- Test package\n;; Version: 1.0\n"
                     ";; Package-Requires: ((sibling \"1.2\"))\n"))
@@ -282,16 +285,20 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
                     ";; Package-Requires: ((app \"1.0\") (emacs \"24.1\"))\n"))
           (let ((resolved (keg-build--external-requirements '((sibling (1 2)))))
                 (installed (keg-tests--cli-matches directory 0 "All dependencies already satisfied"
-                                                    "install" "app")))
+                                                    "install" "app"))
+                (no-local-elpa
+                 (not (file-expand-wildcards
+                       (expand-file-name (format ".keg/%s/elpa/sibling-*" emacs-version)
+                                         directory)))))
             (with-temp-file "sibling.el"
               (insert ";;; sibling.el --- Local dependency\n;; Package-Version: 1.1\n"))
-            (list resolved installed
+            (list resolved installed no-local-elpa
                   (keg-tests--cli-matches directory 1 "version 1.1; version 1.2 or newer is required"
                                           "install" "app"))))
       (delete-directory directory t))))
 
 (cort-deftest-generate keg/local-dependencies :equal
-  '(((keg-tests--local-dependencies) '(((emacs (24 1))) t t))))
+  '(((keg-tests--local-dependencies) '(((emacs (24 1))) t t t))))
 
 (defun keg-tests--checkdoc-failure ()
   "Return whether the checkdoc-only linter fails for a bad docstring."
@@ -425,6 +432,151 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
 
 (cort-deftest-generate keg/init :equal
   '(((keg-tests--init) '(0 1 (demo) (cort)))))
+
+(defun keg-tests--subcommand-install ()
+  "Verify subcommand-controlled dependency installation and KEGNOINSTALL."
+  (let* ((directory (file-name-as-directory (make-temp-file "keg-subcmd-" t)))
+         (default-directory directory)
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGNOINSTALL" nil)
+    (setenv "KEGINSTALLPACKAGES" nil)
+    (unwind-protect
+        (progn
+          (with-temp-file "Keg"
+            (insert "(package (foo))\n"
+                    "(script (pre-install (if (file-directory-p user-emacs-directory) 0 9)))\n"))
+          (with-temp-file "foo.el"
+            (insert ";;; foo.el --- Test package  -*- lexical-binding: t; -*-\n"
+                    ";; Package-Requires: ((emacs \"24.1\"))\n\n"
+                    "(provide 'foo)\n"
+                    ";;; foo.el ends here\n"))
+          (let* ((bare-eval (keg-tests--cli directory "eval"))
+                 (no-keg-after-bare-eval (not (file-exists-p ".keg")))
+                 (bad-install (keg-tests--cli directory "install" "unknown"))
+                 (no-keg-after-bad-install (not (file-exists-p ".keg")))
+                 (fresh-install (keg-tests--cli directory "install")))
+            (with-temp-file "Keg"
+              (insert "(package (foo))\n"
+                      "(script (pre-install 42))\n"))
+            (let* ((build-blocked (keg-tests--cli directory "build" "foo"))
+                   (exec-blocked (keg-tests--cli directory "exec" "true"))
+                   (eval-blocked (keg-tests--cli directory "eval" "(princ \"ran\")"))
+                   (load-path-blocked (keg-tests--cli directory "load-path"))
+                   (emacs-noinstall
+                    (let ((process-environment (cons "KEGNOINSTALL=(emacs)" process-environment)))
+                      (keg-tests--cli directory "emacs" "-Q" "--batch" "--eval" "(princ \"ok\")")))
+                   (eval-noinstall
+                    (let ((process-environment (cons "KEGNOINSTALL=(eval)" process-environment)))
+                      (keg-tests--cli directory "eval" "(princ \"ok\")"))))
+              (list (car bare-eval)
+                    (not (string-match-p "Install dependencies" (cdr bare-eval)))
+                    no-keg-after-bare-eval
+                    (car bad-install)
+                    (not (string-match-p "Install dependencies" (cdr bad-install)))
+                    no-keg-after-bad-install
+                    (car fresh-install)
+                    (car build-blocked)
+                    (car exec-blocked)
+                    (car eval-blocked)
+                    (car load-path-blocked)
+                    (car emacs-noinstall)
+                    (not (null (string-match-p "ok" (cdr emacs-noinstall))))
+                    (car eval-noinstall)
+                    (not (null (string-match-p "ok" (cdr eval-noinstall))))))))
+      (delete-directory directory t))))
+
+(cort-deftest-generate keg/subcommand-install :equal
+  '(((keg-tests--subcommand-install)
+     '(0 t t 1 t t 0 42 42 42 42 0 t 0 t))))
+
+(defun keg-tests--load-path-special-chars ()
+  "Verify `keg-load-path' and `keg lint' preserve `@' without shell escaping."
+  (let* ((root (file-name-as-directory (make-temp-file "keg-at-" t)))
+         (lisp-dir (expand-file-name "emacs-head@28/lisp" root))
+         (proj-dir (file-name-as-directory (expand-file-name "emacs-head@28/proj" root)))
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGNOINSTALL" "t")
+    (unwind-protect
+        (progn
+          (make-directory lisp-dir t)
+          (make-directory proj-dir t)
+          (let ((serialized (let ((load-path (list lisp-dir)))
+                              (keg-load-path))))
+            (with-temp-file (expand-file-name "Keg" proj-dir)
+              (insert "(package (sample))\n(disable-lint package-lint)\n"))
+            (with-temp-file (expand-file-name "sample.el" proj-dir)
+              (insert ";;; sample.el --- Sample package  -*- lexical-binding: t; -*-\n\n"
+                      ";; Package-Requires: ((emacs \"24.1\"))\n\n"
+                      ";;; Commentary:\n\n"
+                      ";; Sample commentary.\n\n"
+                      ";;; Code:\n\n"
+                      "(defun sample-fn ()\n"
+                      "  \"Return t.\"\n"
+                      "  t)\n\n"
+                      "(provide 'sample)\n"
+                      ";;; sample.el ends here\n"))
+            (let ((lint (keg-tests--cli proj-dir "lint" "sample")))
+              (list (not (string-match-p "\\\\@" serialized))
+                    (not (null (string-match-p "emacs-head@28/lisp" serialized)))
+                    (car lint)))))
+      (delete-directory root t))))
+
+(cort-deftest-generate keg/load-path-special-chars :equal
+  '(((keg-tests--load-path-special-chars) '(t t 0))))
+
+(defun keg-tests--launcher ()
+  "Verify `bin/keg' works via `start-process', `eshell', and symlinks."
+  (let* ((root (file-name-as-directory (make-temp-file "keg launcher " t)))
+         (keg (expand-file-name "bin/keg" keg-directory))
+         (abs-link (expand-file-name "keg-abs" root))
+         (sub-dir (expand-file-name "sub" root))
+         (rel-link (expand-file-name "keg-rel" sub-dir))
+         (eshell-dir (expand-file-name "eshell" root))
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (unwind-protect
+        (progn
+          (make-directory sub-dir t)
+          (make-symbolic-link keg abs-link)
+          (make-symbolic-link "../keg-abs" rel-link)
+          (let* ((version-res (keg-tests--cli root "version"))
+                 (help-res (keg-tests--cli root "help"))
+                 (sp-res
+                  (with-temp-buffer
+                    (let ((proc (start-process "keg-test" (current-buffer) keg "version")))
+                      (while (not (memq (process-status proc) '(exit closed failed signal)))
+                        (accept-process-output proc 0 50))
+                      (cons (process-exit-status proc) (buffer-string)))))
+                 (eshell-res
+                  (progn
+                    (require 'eshell)
+                    (let ((eshell-directory-name eshell-dir))
+                      (eshell-command-result
+                       (concat (eshell-quote-argument keg) " version")))))
+                 (abs-res
+                  (with-temp-buffer
+                    (cons (call-process abs-link nil t nil "version") (buffer-string))))
+                 (rel-res
+                  (with-temp-buffer
+                    (cons (call-process rel-link nil t nil "version") (buffer-string))))
+                 (pattern "Keg [0-9.]+ running on Emacs [0-9.]+"))
+            (list (car version-res)
+                  (not (null (string-match-p pattern (cdr version-res))))
+                  (car help-res)
+                  (not (null (string-match-p "^USAGE: keg " (cdr help-res))))
+                  (car sp-res)
+                  (not (null (string-match-p pattern (cdr sp-res))))
+                  (not (null (string-match-p pattern eshell-res)))
+                  (car abs-res)
+                  (not (null (string-match-p pattern (cdr abs-res))))
+                  (car rel-res)
+                  (not (null (string-match-p pattern (cdr rel-res)))))))
+      (delete-directory root t))))
+
+(cort-deftest-generate keg/launcher :equal
+  '(((keg-tests--launcher) '(0 t 0 t 0 t t 0 t 0 t))))
 
 (defun keg-tests--mode ()
   "Return font-lock faces and indentation from a Keg buffer."
