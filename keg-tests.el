@@ -385,6 +385,50 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
   '(((keg-tests--cli-round-trip)
      '(0 t 0 0 t 0 t 7 t t t 1 0 0 nil nil))))
 
+(defun keg-tests--shell-output ()
+  "Return the status and output of a command that exits before Keg waits."
+  (let* ((start (symbol-function 'keg-start-process))
+         status
+         (output
+          (with-output-to-string
+            (cl-letf (((symbol-function 'keg-start-process)
+                       (lambda (&rest command)
+                         (prog1 (apply start command)
+                           ;; Block without reading output from the process.
+                           (call-process "sleep" nil nil nil "0.5")))))
+              (setq status (keg-shell '("sh" "-c" "echo forwarded; exit 7")))))))
+    (list status (not (null (string-match-p "^forwarded" output))))))
+
+(cort-deftest-generate keg/shell-output :equal
+  '(((keg-tests--shell-output) '(7 t))))
+
+(defun keg-tests--command-lookup ()
+  "Return statuses of commands found by relative path and by a script's PATH."
+  (let* ((directory (file-name-as-directory (make-temp-file "keg lookup " t)))
+         (default-directory directory)
+         (process-environment (copy-sequence process-environment)))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGNOINSTALL" "t")
+    (unwind-protect
+        (progn
+          (make-directory "scripts")
+          (with-temp-file "Keg"
+            (insert "(package (sample))\n"
+                    "(script (relative (keg-shell '(\"scripts/keg-tests-command\")))\n"
+                    "        (path (setenv \"PATH\" (concat default-directory \"scripts:\" (getenv \"PATH\")))\n"
+                    "              (keg-shell '(\"keg-tests-command\"))))\n"))
+          (with-temp-file "scripts/keg-tests-command"
+            (insert "#!/bin/sh\nexit 5\n"))
+          (set-file-modes "scripts/keg-tests-command" 493)
+          (list (car (keg-tests--cli directory "exec" "./scripts/keg-tests-command"))
+                (car (keg-tests--cli directory "exec" "scripts/keg-tests-command"))
+                (car (keg-tests--cli directory "run" "relative"))
+                (car (keg-tests--cli directory "run" "path"))))
+      (delete-directory directory t))))
+
+(cort-deftest-generate keg/command-lookup :equal
+  '(((keg-tests--command-lookup) '(5 5 5 5))))
+
 (cort-deftest-generate keg/resolve-versions :equal
   '(((let (result)
        (cl-letf (((symbol-function 'keg-build--package-archives) #'ignore)

@@ -446,8 +446,15 @@ See `package-compute-transaction'."
       (with-temp-buffer
         (let ((process (if (listp command)
                            (apply #'keg-start-process command)
-                         (keg-start-process-shell-command command))))
-          (while (not (memq (process-status process) '(exit closed failed signal)))
+                         (keg-start-process-shell-command command)))
+              (running t))
+          ;; Emacs runs the sentinel after forwarding all remaining output.
+          (set-process-sentinel
+           process
+           (lambda (process _event)
+             (when (memq (process-status process) '(exit closed failed signal))
+               (setq running nil))))
+          (while running
             (accept-process-output process 0 100))
           (setq status (process-exit-status process)))))
     status))
@@ -582,10 +589,17 @@ cannot be determined."
       "emacs"))
 
 (defun keg-start-process (&rest command)
-  "Run COMMAND directly and return its process."
+  "Run COMMAND directly and return its process.
+Resolve a program containing a directory from `default-directory', and
+search for other programs in the PATH environment variable first."
   (keg--princ "Exec command: %s" (mapconcat #'shell-quote-argument command " "))
-  (let ((process-environment (keg-process-environment t)))
-    (keg--configure-process (apply #'start-process "keg" nil command))))
+  (let ((process-environment (keg-process-environment t))
+        (exec-path (append (parse-colon-path (getenv "PATH")) exec-path))
+        (program (car command)))
+    (when (file-name-directory program)
+      (setq program (expand-file-name program)))
+    (keg--configure-process
+     (apply #'start-process "keg" nil program (cdr command)))))
 
 (defun keg-start-process-shell-command (command)
   "Run COMMAND with the shell and return its process."
