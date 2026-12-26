@@ -315,6 +315,9 @@ Install dependencies
 #+end_src
 
 ** keg executable
+Set =EMACS= to a single executable path, which may contain spaces.
+Do not include flags. If =EMACS= is unset or empty, Keg uses =emacs=.
+
 *** build
 #+begin_src shell
   keg build [PACKAGE]
@@ -347,9 +350,11 @@ Evaluate SEXP in batch Emacs with the project =load-path=.
 
 *** exec
 #+begin_src shell
-  keg exec [COMMAND] [ARGS...]
+  keg exec COMMAND [ARGS...]
 #+end_src
-Exec command with given args, with the appropriate environment.
+Run =COMMAND= with the given arguments in the Keg environment.
+If Keg cannot find =COMMAND=, it exits with a nonzero status.
+
 - Set =$EMACSLOADPATH= with =$(keg load-path)=
 
   See [[https://www.gnu.org/software/emacs/manual/html_node/emacs/General-Variables.html#General-Variables][General Variables - Emacs manual]].
@@ -388,8 +393,15 @@ Create a =Keg= file in the current directory without overwriting an existing one
 #+end_src
 Install dependencies in =.keg= sandbox.
 
-If package specified, only install associated with it. You can also use environmental variables named =KEGINSTALLPACKAGES=
-as =PACKAGES= specification. It is also valid on the other subcommands which cause installation.
+Explicit =PACKAGES= take precedence over the whitespace-separated package
+names in =KEGINSTALLPACKAGES=. With no arguments, =keg install= installs
+dependencies for all packages if the variable is unset or empty.
+
+Automatic installation also uses =KEGINSTALLPACKAGES=.
+When it is unset, =keg build PACKAGE= and =keg lint PACKAGE=
+select only =PACKAGE=. Setting the variable to
+an empty string selects all packages. Development dependencies are always
+included.
 
 *** lint
 #+begin_src shell
