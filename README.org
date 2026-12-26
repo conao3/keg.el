@@ -28,6 +28,7 @@
     - [[#install][install]]
     - [[#lint][lint]]
     - [[#load-path][load-path]]
+    - [[#lock][lock]]
     - [[#run][run]]
     - [[#validate][validate]]
     - [[#version][version]]
@@ -384,12 +385,19 @@ Create a =Keg= file in the current directory without overwriting an existing one
 
 *** install
 #+begin_src shell
-  keg install [PACKAGES...]
+  keg install [--frozen | PACKAGES...]
 #+end_src
 Install dependencies in =.keg= sandbox.
 
 If package specified, only install associated with it. You can also use environmental variables named =KEGINSTALLPACKAGES=
 as =PACKAGES= specification. It is also valid on the other subcommands which cause installation.
+
+Use =keg install --frozen= alone to install the entire locked project offline.
+It ignores =KEGINSTALLPACKAGES= and skips install scripts and archive refreshes.
+It checks the =Keg= file, external requirements from package headers, and all
+package checksums before installing. A missing or invalid lock, missing
+artifacts, or a conflicting installed version causes an error. Ordinary
+installs and automatic dependency installation ignore =Keg.lock=.
 
 *** lint
 #+begin_src shell
@@ -405,6 +413,26 @@ If package specified, only lint the specified package.
 #+end_src
 Show Emacs appropriate =load-path= same format as =PATH=.
 This info is used =keg exec=.
+
+*** lock
+#+begin_src shell
+  keg lock
+  keg install --frozen
+#+end_src
+Locking requires Emacs 24.4 or later. Run =keg lock= with access to the
+configured archives. It resolves all project and development dependencies,
+including transitive packages, independently of existing sandbox installs.
+=Keg.lock= records the SHA-256 of =Keg=, minimum requirements and a sorted
+list of packages with their exact versions, archive names and locations,
+formats, requirements and SHA-256 digests. Emacs built-ins come from the
+running Emacs. Use the same Emacs version when reproducing an installation.
+
+Commit =Keg.lock= and preserve =.keg/lock/= alongside it for offline use.
+Each cached file is named by its digest. Frozen installs can also read a
+missing file from an absolute local archive recorded in the lock.
+=keg clean= removes the cache. To reset just the installed packages, move
+=.keg/<emacs-version>/elpa/= aside. Run =keg lock= again to update versions
+or after changing =Keg= or dependency requirements.
 
 *** version
 #+begin_src shell

@@ -357,18 +357,23 @@ See `keg-archives' for symbol url mapping."
           (package-download-transaction transaction)
         (setq load-history (append load-history (nreverse tool-history)))))))
 
-(defun keg-build--resolve-dependency (requirements)
-  "Install REQUIREMENTS in the .keg sandbox.
-See `package-compute-transaction'."
-  (let ((package-archives (keg-build--package-archives))
-        minimums transaction)
+(defun keg-build--minimums (requirements)
+  "Return the highest minimum version for each package in REQUIREMENTS."
+  (let (minimums)
     (dolist (requirement requirements)
       (let ((previous (assq (car requirement) minimums)))
         (cond
          ((not previous) (push (copy-sequence requirement) minimums))
          ((version-list-< (cadr previous) (cadr requirement))
           (setcar (cdr previous) (cadr requirement))))))
-    (setq minimums (nreverse minimums))
+    (nreverse minimums)))
+
+(defun keg-build--resolve-dependency (requirements)
+  "Install REQUIREMENTS in the .keg sandbox.
+See `package-compute-transaction'."
+  (let ((package-archives (keg-build--package-archives))
+        (minimums (keg-build--minimums requirements))
+        transaction)
     (condition-case nil
         (keg-build--download-transaction
          (setq transaction (package-compute-transaction nil minimums)))
@@ -386,6 +391,195 @@ See `package-compute-transaction'."
       (keg--princ)
       (keg--princ "All dependencies already satisfied"))
     nil))
+
+
+;;; Dependency locking
+
+(defun keg-lock--check-support ()
+  "Ensure package.el provides the descriptor API used by locking."
+  (unless (and (fboundp 'package-desc-create)
+               (fboundp 'package-desc-name)
+               (fboundp 'package-desc-version)
+               (fboundp 'package-desc-archive)
+               (fboundp 'package-desc-kind)
+               (fboundp 'package-desc-reqs)
+               (fboundp 'package-desc-full-name))
+    (error "Dependency locking requires Emacs 24.4 or later")))
+
+(defun keg-lock--hash (file)
+  "Return the SHA-256 digest of the literal bytes in FILE."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (secure-hash 'sha256 (current-buffer))))
+
+(defun keg-lock--requirements ()
+  "Collect minimum versions for all external and development dependencies."
+  (keg-build--minimums
+   (keg-build--external-requirements
+    (apply #'append (mapcar #'cdr (keg-build--project-requirements))))))
+
+(defun keg-lock--resolve (requirements)
+  "Compute a full transaction for REQUIREMENTS, ignoring installed packages."
+  ;; A nonempty alist prevents package.el from reloading sandbox descriptors.
+  (let ((package-alist '((nil))))
+    (package-compute-transaction nil requirements)))
+
+(defun keg-lock--file (desc)
+  "Return a safe archive filename for DESC."
+  (unless (and (memq (package-desc-kind desc) '(single tar))
+               (string-match-p "\\`[[:alnum:]_+.-]+\\'"
+                               (symbol-name (package-desc-name desc))))
+    (error "Invalid locked package %S" desc))
+  (concat (package-desc-full-name desc)
+          (if (eq (package-desc-kind desc) 'tar) ".tar" ".el")))
+
+(defun keg-lock--cache (digest)
+  "Return the project cache path for DIGEST."
+  (unless (and (stringp digest)
+               (string-match-p "\\`[0-9a-f]\\{64\\}\\'" digest))
+    (error "Invalid Keg.lock SHA-256 digest"))
+  (expand-file-name (concat ".keg/lock/" digest) (keg-file-dir)))
+
+(defvar url-http-response-status)
+
+(defun keg-lock--fetch (file target)
+  "Copy FILE to TARGET, rejecting HTTP errors before hashing the response."
+  (if (not (string-match-p "\\`https?://" file))
+      (copy-file file target t)
+    (let ((response (url-retrieve-synchronously file)))
+      (unless response (error "Cannot retrieve %s" file))
+      (unwind-protect
+          (with-current-buffer response
+            (goto-char (point-min))
+            (unless (and (equal url-http-response-status 200)
+                         (re-search-forward "^\r?\n" nil t))
+              (error "Cannot retrieve %s (HTTP %s)" file url-http-response-status))
+            (let ((coding-system-for-write 'no-conversion))
+              (write-region (point) (point-max) target nil 'silent)))
+        (kill-buffer response)))))
+
+(defun keg-lock--record (desc)
+  "Cache the archive file for DESC and return its lock entry."
+  (let* ((archive (package-desc-archive desc))
+         (source (cdr (assoc archive package-archives)))
+         (file (concat (file-name-as-directory source) (keg-lock--file desc)))
+         (temp (make-temp-file "keg-package-")))
+    (unwind-protect
+        (progn
+          (keg-lock--fetch file temp)
+          (let* ((digest (keg-lock--hash temp))
+                 (cache (keg-lock--cache digest)))
+            (make-directory (file-name-directory cache) t)
+            (copy-file temp cache t)
+            (list (package-desc-name desc)
+                  (package-version-join (package-desc-version desc))
+                  archive source (package-desc-kind desc)
+                  (package-desc-reqs desc) digest)))
+      (delete-file temp))))
+
+(defun keg-lock-write ()
+  "Write a deterministic Keg.lock and cache its package archives."
+  (keg-lock--check-support)
+  (keg-file-read t)
+  (let* ((default-directory (keg-file-dir))
+         (requirements (keg-lock--requirements))
+         (package-archives (keg-build--package-archives))
+         (package-archive-contents nil)
+         (package-user-dir (make-temp-file "keg-index-" t))
+         (output (make-temp-file (expand-file-name ".Keg.lock-"))))
+    (unwind-protect
+        (progn
+          (when (and package-archives requirements)
+            (package-refresh-contents))
+          (let* ((transaction (keg-lock--resolve requirements))
+                 (entries (sort (mapcar #'keg-lock--record transaction)
+                                (lambda (a b) (string< (car a) (car b)))))
+                 (print-length nil)
+                 (print-level nil)
+                 (coding-system-for-write 'utf-8-unix))
+            (with-temp-file output
+              (insert (format "(keg-lock 1 %S %S\n"
+                              (keg-lock--hash "Keg") requirements))
+              (dolist (entry entries)
+                (insert (format "  %S\n" entry)))
+              (insert ")\n"))
+            (rename-file output "Keg.lock" t)
+            (keg--princ "Locked %d packages in Keg.lock" (length entries))))
+      (when (file-exists-p output) (delete-file output))
+      (delete-directory package-user-dir t))))
+
+(defun keg-lock--read ()
+  "Read the project lock and check its format and inputs."
+  (unless (file-readable-p "Keg.lock")
+    (error "Missing Keg.lock, run keg lock"))
+  (let* ((forms (keg-file--read-forms "Keg.lock"))
+         (lock (cdar forms)))
+    (unless (and (= 1 (length forms)) (>= (length lock) 4)
+                 (eq (car lock) 'keg-lock) (equal (nth 1 lock) 1))
+      (error "Invalid or unsupported Keg.lock"))
+    (unless (and (equal (nth 2 lock) (keg-lock--hash "Keg"))
+                 (equal (nth 3 lock) (keg-lock--requirements)))
+      (error "Keg or package requirements differ from Keg.lock, run keg lock"))
+    lock))
+
+(defun keg-lock--stage (entry directory)
+  "Verify ENTRY and stage its archive in DIRECTORY, returning its descriptor."
+  (unless (and (= (length entry) 7) (symbolp (car entry))
+               (stringp (nth 1 entry)) (stringp (nth 2 entry))
+               (stringp (nth 3 entry)) (listp (nth 5 entry)))
+    (error "Invalid Keg.lock entry %S" entry))
+  (let* ((desc (package-desc-create
+                :name (car entry) :version (version-to-list (nth 1 entry))
+                :archive "locked" :kind (nth 4 entry) :reqs (nth 5 entry)
+                :summary "Locked dependency"))
+         (file (keg-lock--file desc))
+         (digest (nth 6 entry))
+         (cache (keg-lock--cache digest))
+         (target (expand-file-name file directory)))
+    (unless (file-regular-p cache)
+      ;; A checked-out local archive can supply the exact bytes offline.
+      (let ((source (nth 3 entry)))
+        (unless (and (file-name-absolute-p source)
+                     (not (file-remote-p source))
+                     (file-regular-p (expand-file-name file source)))
+          (error "Missing cached package %s, restore .keg/lock" file))
+        (setq cache (expand-file-name file source))))
+    (copy-file cache target)
+    (unless (equal digest (keg-lock--hash target))
+      (error "SHA-256 checksum mismatch for %s" file))
+    desc))
+
+(defun keg-lock-install ()
+  "Verify the full lock before installing from a private local archive."
+  (keg-lock--check-support)
+  (let* ((default-directory (keg-file-dir))
+         (lock (keg-lock--read))
+         (directory (make-temp-file "keg-frozen-" t))
+         (package-archives (list (cons "locked" (file-name-as-directory directory))))
+         (package-archive-contents nil)
+         ;; The staged bytes have already been authenticated by the lock.
+         (package-check-signature nil))
+    (unwind-protect
+        (progn
+          (dolist (entry (nthcdr 4 lock))
+            (let* ((desc (keg-lock--stage entry directory))
+                   (name (package-desc-name desc))
+                   (installed (cadr (assq name package-alist))))
+              (when (assq name package-archive-contents)
+                (error "Duplicate Keg.lock package %s" name))
+              (when (and installed
+                         (not (equal (package-desc-version installed)
+                                     (package-desc-version desc))))
+                (error "Installed %s differs from Keg.lock, move aside %s"
+                       (package-desc-full-name installed) (keg-elpa-dir)))
+              (push (list name desc) package-archive-contents)))
+          (let ((transaction (keg-lock--resolve (nth 3 lock))))
+            (unless (= (length transaction) (length package-archive-contents))
+              (error "Keg.lock contains unexpected packages"))
+            (keg-build--download-transaction transaction)
+            (keg--princ "Installed %d locked packages" (length transaction))))
+      (delete-directory directory t))))
 
 
 ;;; Lint
@@ -674,12 +868,12 @@ If PACKAGE is nil, list the files of each configured package in order."
 
 (defvar ert-batch-backtrace-right-margin)
 
-(defun keg-initialize ()
-  "Set Emacs work in keg sandbox."
+(defun keg-initialize (&optional no-activate)
+  "Initialize the Keg sandbox, skipping package activation if NO-ACTIVATE."
   (setq user-emacs-directory (keg-home-dir))
   (setq package-user-dir (keg-elpa-dir))
   (setq package-gnupghome-dir (expand-file-name "gnupg" package-user-dir))
-  (package-initialize)
+  (package-initialize no-activate)
   (add-to-list 'load-path (expand-file-name (keg-file-dir)))
   (setq ert-batch-backtrace-right-margin nil))
 
