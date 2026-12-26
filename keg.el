@@ -493,14 +493,15 @@ See `package-compute-transaction'."
           (when (and package-archives requirements)
             (package-refresh-contents))
           (let* ((transaction (keg-lock--resolve requirements))
-                 (entries (mapcar #'keg-lock--record transaction))
+                 (entries (sort (mapcar #'keg-lock--record transaction)
+                                (lambda (a b) (string< (car a) (car b)))))
                  (print-length nil)
                  (print-level nil)
                  (coding-system-for-write 'utf-8-unix))
             (with-temp-file output
               (insert (format "(keg-lock 1 %S %S\n"
                               (keg-lock--hash "Keg") requirements))
-              (dolist (entry (sort entries (lambda (a b) (string< (car a) (car b)))))
+              (dolist (entry entries)
                 (insert (format "  %S\n" entry)))
               (insert ")\n"))
             (rename-file output "Keg.lock" t)
