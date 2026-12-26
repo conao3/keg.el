@@ -35,7 +35,7 @@
 (defconst keg--command-arity
   '((build 0 1) (clean 0 0) (clean-elc 0 1) (debug 0 0)
     (elisp-files 0 1) (exec 1 nil) (files 0 1) (help 0 1)
-    (info 0 1) (init 0 0) (lint 0 1) (load-path 0 0)
+    (info 0 1) (init 0 0) (lint 0 1) (load-path 0 0) (lock 0 0)
     (run 1 1) (validate 0 0) (version 0 0))
   "Minimum and maximum argument counts for built-in commands.")
 
@@ -119,11 +119,28 @@ USAGE: keg init"
      nil "Keg" nil 'silent nil 'excl))
   (keg--princ "Created Keg file"))
 
+(defun keg-command-lock ()
+  "Resolve all project dependencies and write Keg.lock.
+
+USAGE: keg lock"
+  (keg-lock-write))
+
 (defun keg-command-install (&rest args)
   "Install PACKAGES dependencies in .keg sandbox folder.
 ARGS is CLI argument.
 
-USAGE: keg install [PACKAGES...]"
+Use --frozen alone to verify and install Keg.lock offline.
+
+USAGE: keg install [--frozen | PACKAGES...]"
+  (if (member "--frozen" args)
+      (progn
+        (unless (equal args '("--frozen"))
+          (error "Usage: keg install --frozen"))
+        (keg-lock-install))
+    (keg--install-packages args)))
+
+(defun keg--install-packages (args)
+  "Install dependencies for the packages selected by ARGS."
   (let* ((selection (or args (split-string (or (getenv "KEGINSTALLPACKAGES") ""))))
          (packages (mapcar #'keg--argument-package-check selection))
          (reqinfo (keg-build--project-requirements packages)))
@@ -342,7 +359,7 @@ USAGE: keg run SCRIPT"
   "Project commands that do not initialize the sandbox.")
 
 (defvar keg-no-install-commands
-  (append keg-global-commands keg--metadata-commands '(install clean clean-elc run))
+  (append keg-global-commands keg--metadata-commands '(install lock clean clean-elc run))
   "List of commands that don't require dependency installation.")
 
 (defun keg-command ()
@@ -370,7 +387,8 @@ USAGE: keg run SCRIPT"
       (when (and args (memq op '(build clean-elc elisp-files files info lint)))
         (keg--argument-package-check (car args)))
       (unless (memq op keg--metadata-commands)
-        (keg-initialize)))
+        (keg-initialize (or (eq op 'lock)
+                            (and (eq op 'install) (member "--frozen" args))))))
     (let ((status (apply (keg-function op) args)))
       (when (integerp status) (kill-emacs status)))))
 

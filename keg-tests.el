@@ -84,9 +84,10 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
      "^ help \\[SUBCOMMAND\\]$"
      "^ info \\[PACKAGE\\]$"
      "^ init$"
-     "^ install \\[PACKAGES\\.\\.\\.\\]$"
+     "^ install \\[--frozen | PACKAGES\\.\\.\\.\\]$"
      "^ lint \\[PACKAGE\\]$"
      "^ `?load-path'?$"                 ; Symbol is automatically quoted on Emacs 24.5>=.
+     "^ lock$"
      "^ run SCRIPT$"
      "^ validate$"
      "^ version$")))
@@ -213,6 +214,95 @@ REGEXP defaults to  \"[ \\t\\n\\r]+\"."
   "Check that Keg in DIRECTORY returns STATUS and matches PATTERN for ARGS."
   (let ((result (apply #'keg-tests--cli directory args)))
     (and (equal status (car result)) (not (null (string-match-p pattern (cdr result)))))))
+
+(defun keg-tests--lock-command (status pattern &rest args)
+  "Require STATUS and PATTERN from Keg with ARGS in the fixture project."
+  (let ((result (apply #'keg-tests--cli default-directory args)))
+    (unless (and (equal status (car result)) (string-match-p pattern (cdr result)))
+      (error "Unexpected result for keg %S: %S" args result))))
+
+(defun keg-tests--lock ()
+  "Exercise locking and frozen installs using an isolated local archive."
+  (let* ((root (file-name-as-directory (make-temp-file "keg-lock-" t)))
+         (default-directory root)
+         (process-environment (copy-sequence process-environment))
+         (archive (expand-file-name "archive/"))
+         (manifest (format "(source (fixture . %S))\n(package (app))\n%s"
+                           archive "(dev-dependency fixture-dev)\n")))
+    (setenv "EMACS" (keg-emacs-executable))
+    (setenv "KEGINSTALLPACKAGES" "unknown")
+    (unwind-protect
+        (progn
+          (make-directory archive)
+          (with-temp-file "Keg" (insert manifest))
+          (with-temp-file "app.el"
+            (insert ";;; app.el --- App\n;; Package-Requires: ((fixture-app \"1.0\"))\n"))
+          (with-temp-file "archive/archive-contents"
+            (insert "(1 (fixture-dev . [(2 0) nil \"Dev\" single])\n"
+                    "   (fixture-lib . [(1 1) nil \"Library\" single])\n"
+                    "   (fixture-app . [(1 0) ((fixture-lib (1 0))) \"App\" single]))"))
+          (dolist (spec '((fixture-app "1.0") (fixture-lib "1.1") (fixture-dev "2.0")))
+            (let ((name (car spec)) (version (cadr spec)))
+              (with-temp-file (format "archive/%s-%s.el" name version)
+                (insert (format ";;; %s.el --- Fixture  -*- lexical-binding: t; -*-\n" name)
+                        (format ";; Version: %s\n;;; Code:\n(provide '%s)\n" version name)
+                        (format ";;; %s.el ends here\n" name)))))
+          (keg-tests--lock-command 1 "Missing Keg.lock" "install" "--frozen")
+          (keg-tests--lock-command 1 "Usage" "lock" "app")
+          (keg-tests--lock-command 1 "Usage" "install" "--frozen" "app")
+          (keg-tests--lock-command 0 "Locked 3" "lock")
+          (let* ((lock (keg-lock--read))
+                 (entries (nthcdr 4 lock))
+                 (hash (keg-lock--hash "Keg.lock"))
+                 (digest (keg-lock--hash "archive/fixture-lib-1.1.el"))
+                 (cache (keg-lock--cache digest)))
+            (unless (and (equal (mapcar #'car entries)
+                                '(fixture-app fixture-dev fixture-lib))
+                         (equal (car (last entries))
+                                (list 'fixture-lib "1.1" "fixture" archive 'single nil digest)))
+              (error "Unexpected lock entries %S" entries))
+            (copy-file "Keg.lock" "original")
+            (with-temp-file "Keg.lock"
+              (prin1 (butlast lock) (current-buffer)))
+            (keg-tests--lock-command 1 "fixture-lib" "install" "--frozen")
+            (rename-file "original" "Keg.lock" t)
+            (rename-file archive (expand-file-name "offline"))
+            (keg-tests--lock-command 0 "Installed 3" "install" "--frozen")
+            (dolist (file '("fixture-app-1.0/fixture-app.el" "fixture-lib-1.1/fixture-lib.el"
+                            "fixture-dev-2.0/fixture-dev.el"))
+              (unless (file-exists-p (expand-file-name file (keg-elpa-dir)))
+                (error "Missing installed file %s" file)))
+            (rename-file "offline" (directory-file-name archive))
+            (keg-tests--lock-command 0 "Locked 3" "lock")
+            (unless (equal hash (keg-lock--hash "Keg.lock"))
+              (error "Lock changed after installation"))
+            (delete-directory (keg-home-dir) t)
+            (with-temp-file cache (insert "corrupt"))
+            (keg-tests--lock-command 1 "checksum mismatch" "install" "--frozen")
+            (when (file-directory-p (keg-elpa-dir))
+              (error "Partial installation after checksum failure"))
+            (delete-file cache)
+            (keg-tests--lock-command 0 "Installed 3" "install" "--frozen")
+            (delete-directory archive t)
+            (keg-tests--lock-command 1 "Missing cached" "install" "--frozen")
+            (keg-tests--lock-command 1 "." "lock")
+            (unless (equal hash (keg-lock--hash "Keg.lock"))
+              (error "Failed resolution changed the lock"))
+            (with-temp-file "Keg" (insert manifest ";; changed\n"))
+            (keg-tests--lock-command 1 "differ" "install" "--frozen")
+            (with-temp-file "Keg" (insert manifest))
+            (with-temp-file "app.el" (insert ";;; app.el --- App\n"))
+            (keg-tests--lock-command 1 "differ" "install" "--frozen")
+            (with-temp-file "Keg.lock" (insert "(keg-lock 99)"))
+            (keg-tests--lock-command 1 "unsupported" "install" "--frozen")
+            (with-temp-file "Keg" (insert "(source)\n"))
+            (keg-tests--lock-command 0 "Locked 0" "lock")
+            (keg-tests--lock-command 0 "Installed 0" "install" "--frozen")
+            t))
+      (delete-directory root t))))
+
+(cort-deftest-generate keg/lock :equal
+  '(((keg-tests--lock) t)))
 
 (defun keg-tests--cli-diagnostics ()
   "Return results for metadata commands and early CLI diagnostics."
