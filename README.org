@@ -1,746 +1,106 @@
 #+author: conao3
-#+date: <2020-03-20 Fri>
 
 #+html: <p align="center"><img src="docs/assets/banner.png" alt="keg.el: Modern Elisp package development system" width="880"></p>
+
 #+html: <p align="center"><strong>Modern Elisp package development system</strong></p>
+
 #+html: <p align="center"><a href="https://github.com/conao3/keg.el/actions/workflows/test.yml"><img src="https://github.com/conao3/keg.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="https://elispore.conao3.com/?q=repo:conao3/keg.el"><img src="https://img.shields.io/static/v1?label=elispore&message=keg.el&color=c96442" alt="Elispore"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/keg.el" alt="License"></a> <a href="keg.el"><img src="https://img.shields.io/badge/Emacs-24.1%2B-7F5AB6" alt="Emacs 24.1+"></a> <a href="https://github.com/conao3/keg.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/keg.el?style=flat" alt="GitHub stars"></a></p>
-#+html: <p align="center"><a href="#install">Install</a> | <a href="#usage">Usage</a> | <a href="#license">License</a></p>
+
+#+html: <p align="center"><a href="#quick-start">Quick Start</a> | <a href="#keg-file">Keg File</a> | <a href="#commands">Commands</a> | <a href="#documentation">Documentation</a> | <a href="#license">License</a></p>
 
 #+html: <h1>keg.el</h1>
 
-* Table of Contents
-- [[#description][Description]]
-- [[#install][Install]]
-- [[#usage][Usage]]
-  - [[#keg-executable][keg executable]]
-    - [[#build][build]]
-    - [[#clean][clean]]
-    - [[#clean-elc][clean-elc]]
-    - [[#debug][debug]]
-    - [[#elisp-files][elisp-files]]
-    - [[#emacs][emacs]]
-    - [[#eval][eval]]
-    - [[#exec][exec]]
-    - [[#files][files]]
-    - [[#help][help]]
-    - [[#info][info]]
-    - [[#init][init]]
-    - [[#install][install]]
-    - [[#lint][lint]]
-    - [[#load-path][load-path]]
-    - [[#lock][lock]]
-    - [[#run][run]]
-    - [[#validate][validate]]
-    - [[#version][version]]
-  - [[#keg-emacs-package][keg Emacs package]]
-  - [[#keg-mode-emacs-major-mode][keg-mode Emacs major-mode]]
-  - [[#keg-ansi-library][keg-ansi library]]
-- [[#customize][Customize]]
-- [[#information][Information]]
-  - [[#community][Community]]
-  - [[#contribution][Contribution]]
-  - [[#migration][Migration]]
-  - [[#license][License]]
-  - [[#author][Author]]
-  - [[#contributors][Contributors]]
+Developing and testing Emacs Lisp packages often pulls in external Python tooling or breaks down when a single repository ships multiple MELPA packages. =keg.el= is a 100% Emacs Lisp package development CLI and library with isolated per-Emacs-version sandboxes, multi-package MELPA recipes, reproducible offline lockfiles (=Keg.lock=), and GitHub Actions integration via [[https://github.com/marketplace/actions/setup-keg][setup-keg]].
 
-* Description
-Modern Elisp package development system.
+* Quick Start
 
-Keg is 100% Elisp project and it developed as alternative to [[https://github.com/cask/cask][Cask]].
-
-* Install
-Keg is a command-line tool (written in Emacs Lisp, without Python or Node.js)
-plus companion Emacs Lisp packages.
-
-To install the =keg= CLI:
+Install the =keg= CLI (no Python or Node.js required; tested on Linux and macOS with Emacs 24.5+, best-effort =bin/keg.bat= or WSL2 on Windows):
 
 #+begin_src shell
-  git clone https://github.com/conao3/keg.el.git ~/.keg
-  export PATH="$HOME/.keg/bin:$PATH"
+git clone https://github.com/conao3/keg.el.git ~/.keg
+export PATH="$HOME/.keg/bin:$PATH"
+keg version
 #+end_src
 
 Or run directly with Nix:
 
 #+begin_src shell
-  nix run github:conao3/keg.el -- version
+nix run github:conao3/keg.el -- version
 #+end_src
 
-To install the Emacs Lisp packages (=keg=, =keg-mode=, and =flycheck-keg=) from
-MELPA:
+Install the companion Emacs Lisp packages (=keg=, =keg-mode=, =flycheck-keg=) from MELPA:
 
 #+begin_src emacs-lisp
-  (leaf keg :ensure t)
-  (leaf keg-mode :ensure t)
-  (leaf flycheck-keg :ensure t)
+(leaf keg :ensure t)
+(leaf keg-mode :ensure t)
+(leaf flycheck-keg :ensure t)
 #+end_src
 
-Note: Installing =keg= from MELPA only installs the Elisp library. Use the
-=bin/keg= launcher (via =git clone= or Nix) to run =keg= from the command line.
-Keg is tested on Linux and macOS (Emacs 24.5+). On Windows, =bin/keg.bat= is
-provided on a best-effort basis and WSL2 is recommended.
+Installing =keg= from MELPA installs the Elisp library only; use =bin/keg= (via =git clone= or Nix) for the CLI.
 
-* Usage
-This repository includes =keg= executable, =keg= Elisp package, =keg-mode= Emacs major-mode.
+* Keg File
 
-And [[https://github.com/marketplace/actions/setup-keg][keg-setup]] for GitHub actions is available.
-
-** Keg file
-In order for Keg to recognize your project, you need to add the
-name =Keg= to the root of your project.
-
-Keg is plain text in S-expression and there are major-mode for
-editing the file to get better indentation and font-lock.
-#+begin_src fundamental
-M-x install-package keg-mode
-#+end_src
-
-The syntax is as follows.
-
-#+begin_src fundamental
-KEG := (OP {OP}-ARGS...)
-#+end_src
-
-OP can be =source=, =package=, =dev-dependency=, =disable-lint=, or =script=.
-Run =keg validate= to check the file without installing packages or running scripts.
-
-*** source
-The =source= can be given in succession with the following
-arguments The mapping between symbols and URLs is as follows.
+Place a =Keg= S-expression manifest at your project root (or generate one with =keg init=):
 
 #+begin_src emacs-lisp
-(defvar keg-archives
-  '((gnu . "https://elpa.gnu.org/packages/")
-    (org . "https://orgmode.org/elpa/")
-    (melpa . "https://melpa.org/packages/")
-    (nongnu . "https://elpa.nongnu.org/nongnu/")
-    (celpa . "https://celpa.conao3.com/packages/"))
-  "Alist for symbol to ELPA url.")
-#+end_src
+(source gnu melpa)
 
-In addition, you can customize or add source URLs in =Keg= file
-by writing cons cell like element of keg-archives as source. String is also allowed as source.
-"https://example.com/elpa" means =(https://example\.com/elpa . "https://example.com/elpa")=.
-
-
-#+begin_src emacs-lisp
-  (source (gnu . "http://elpa.zilongshanren.com/gnu/")
-          (melpa . "http://elpa.zilongshanren.com/melpa/"))
-#+end_src
-
-When sources should be customized only in your environoent, use environmental variable =KEGPACKAGEARCHIVES=.
-Its value should be string which is =read= to list set to =keg-archives=.
-
-*** package
-A =package= can also contain more details about the package.
-#+begin_src emacs-lisp
 (package
- ({package-symbol}
-  {package-args}...)
- ...)
+ (my-pkg
+  (recipe . (my-pkg :fetcher github :repo "user/my-pkg.el"))))
+
+(dev-dependency cort)
+
+(script
+ (test
+  (keg-shell "keg exec emacs --batch -l my-pkg-tests.el -f cort-test-run")))
 #+end_src
 
-With this specification, Keg is now correctly recognize multi
-package if you mixed multi package in one repository.
-
-Inaddition, keg commands can be executed for specific packages.
-
-For example,
-#+begin_src emacs-lisp
-keg build {package}
-#+end_src
-
-If you specify a =package-symbol=, the file named
-={package-symbol}.el= is needed and used only the header written
-in the file to resolve dependency.
-
-This is the same way as MELPA. =package-symbol= corresponding to
-the name of the MELPA recipe file.
-
-A dependency on another package declared in the same Keg file is resolved from
-the checkout. Keg checks its =Package-Version= or =Version= header and installs
-any external dependencies it needs. If the checkout version is too old, Keg
-reports the mismatch instead of fetching a second copy with the same name.
-
-**** package/recipe
-=package-args= could accept alist and currently only
-=recipe= is valid.
-
-It accepts the same S-expression as the MELPA recipe file.
-
-*** dev-dependency
-=dev-dependency= is not a package dependency but you need for
-package development like =buttercup= or =ert=.
-
-#+begin_src emacs-lisp
-(dev-dependency {package}...)
-#+end_src
-
-*** script
-=script= defines sexp evaluated by =keg run SCRIPT=.
-#+begin_src emacs-lisp
-  (script
-   ({script-name}
-    {sexp}...)
-   ...)
-#+end_src
-
-You can use function =keg-shell= when you want to run shell command.
-This function recieve any number of arguments, =COMMAND= s.
-Each argument is shell command string or list of strings whose car is command name
-and whose cdr is list of string argument passed to command.
-each =COMMAND= run if previous =COMMAND= returns 0, which means exiting normally.
-In the other words, each COMMAND pretendto be connected with =&&=.
-
-An integer result becomes the exit status. A nonnumeric result is treated as success.
-
-#+begin_src emacs-lisp
-  (script
-   ;; Pass shell command
-   (test
-    (keg-shell "keg exec emacs --batch -l keg-tests.el -f cort-test-run"))
-   ;; Pass command and arguments (`test2' is same as `test')
-   (test2
-    (keg-shell '("keg" "exec" "emacs" "--batch" "-l" "keg-tests.el" "-f" "cort-test-run")))
-   ;; Continuous multiple command
-   (test-all
-    (keg-shell "keg clean-elc"
-               "keg run test"
-               "keg build"
-               ;; You can use different style COMMAND in one `keg-shell'
-               '("keg" "run" "test")
-               "keg clean-elc"))
-
-   ;; Run an external linter such as Elsa (with `(dev-dependency elsa)')
-   (elsa
-    (keg-shell "keg exec emacs --batch -l elsa -f elsa-run-files-and-exit"))
-
-   (build-keg-mode
-    (keg-shell "KEGINSTALLPACKAGES=\"keg-mode\" keg build keg-mode"))
-   (say-hello
-    (message "Hello!!!!")
-    (message "World!!!!")))
-#+end_src
-
-Some subcommands (listed below) have special script, which run before/after running the subcommand.
-=pre-SUBCOMMAND= or =post-SUBCOMMAND= runs before or after =SUBCOMMAND= running.
-- =install=
-- =exec=
-- =emacs=
-- =eval=
-- =lint=
-- =build=
-- =clean-elc=
-- =clean=
-
-#+begin_src emacs-lisp
-  (script
-   (pre-install
-    (message "Let's Install!"))
-   (post-install
-    (message "Installation is successful!")))
-#+end_src
-
-*** Keg file Example
-So, for example, the following Keg file is valid.
-#+begin_src emacs-lisp
-  ;; Keg
-
-  (source gnu melpa)
-
-  (package
-   (keg
-    (recipe . (keg :fetcher github :repo "conao3/keg.el"
-                   :files (:defaults (:exclude "keg-mode.el" "flycheck-keg.el")))))
-   (keg-mode
-    (recipe . (keg-mode :fetcher github :repo "conao3/keg.el" :files ("keg-mode.el"))))
-   (flycheck-keg
-    (recipe . (flycheck-keg :fetcher github :repo "conao3/keg.el" :files ("flycheck-keg.el")))))
-
-  (dev-dependency cort)
-
-  (script
-   (test
-    (keg-shell "keg exec emacs --batch -l keg-tests.el -f cort-test-run"))
-   (build-keg-mode
-    (keg-shell "KEGINSTALLPACKAGES=\"keg-mode\" keg build keg-mode"))
-   (say-hello
-    (message "Hello!!!!")
-    (message "World!!!!"))
-   (pre-install
-    (message "Let's Install!"))
-   (post-install
-    (message "Installation is successful!")))
-#+end_src
-
-This Keg file configured keg to use ELPA and MELPA as
-package-archives to resolve package dependencies.
-
-There are three packages in this repository: =keg=, =keg-mode=, =flycheck-keg=.
-
-In addition, each recipe is specified.
-
-Therefore, it works as follows.
-#+begin_src shell
-$ keg build
-Compiling /home/conao/dev/repos/keg.el/flycheck-keg.el...
-Compiling /home/conao/dev/repos/keg.el/keg.el...
-Compiling /home/conao/dev/repos/keg.el/keg-ansi.el...
-Compiling /home/conao/dev/repos/keg.el/keg-command.el...
-Compiling /home/conao/dev/repos/keg.el/keg-lint.el...
-Compiling /home/conao/dev/repos/keg.el/keg-mode.el...
-
-$ keg build keg
-Compiling /home/conao/dev/repos/keg.el/keg.el...
-Compiling /home/conao/dev/repos/keg.el/keg-ansi.el...
-Compiling /home/conao/dev/repos/keg.el/keg-command.el...
-Compiling /home/conao/dev/repos/keg.el/keg-lint.el...
-
-$ keg build keg-mode
-Compiling /home/conao/dev/repos/keg.el/keg-mode.el...
-#+end_src
-
-Since =cort= is specified in =dev-dependency=,
-keg also install =cort= in the .keg sandbox.
+Build and run tests in the isolated =.keg/<emacs-version>/elpa/= sandbox:
 
 #+begin_src shell
 $ keg install
-Install dependencies
- Package: keg
-     Dependency: ((emacs 24.1) (cl-lib 0.6))
- Package: keg-mode
-     Dependency: ((emacs 24.4))
- Package: flycheck-keg
-     Dependency: ((emacs 24.3) (keg 0.1) (flycheck 0.1))
- DevDependency: ((cort 0.0.1))
+$ keg build
+$ keg run test
 #+end_src
 
-** keg executable
-Set =EMACS= to a single executable path, which may contain spaces.
-Do not include flags. If =EMACS= is unset or empty, Keg uses =emacs=.
+* Key Capabilities
 
-*** build
+- 100% Emacs Lisp CLI and library with no Python or Node.js runtime dependency
+- Multi-package repositories via MELPA-compatible =:files= recipes and per-package =keg build PACKAGE= / =keg lint PACKAGE=
+- Reproducible offline installs via =keg lock= (=Keg.lock= with SHA-256 checksums) and =keg install --frozen=
+- Custom =script= tasks with =keg-shell= chaining and =pre-*= / =post-*= lifecycle hooks
+- Bundled =keg-mode= major mode, =flycheck-keg= checker, and =keg-ansi= 256/24-bit terminal color library
+
+* Commands
+
+| Command                        | Description                                                    |
+|--------------------------------+----------------------------------------------------------------|
+| =keg init= / =keg validate=    | Create a =Keg= file or validate its syntax without side effects |
+| =keg install [--frozen | PKG]= | Install dependencies into =.keg= (or offline from =Keg.lock=)  |
+| =keg lock=                     | Resolve transitive dependencies and write =Keg.lock=           |
+| =keg build [PKG]=              | Byte-compile package files                                     |
+| =keg lint [PKG]=               | Lint packages                                                  |
+| =keg run SCRIPT=               | Execute a script defined in =Keg=                              |
+| =keg exec CMD [ARGS...]=       | Run =CMD= with =EMACSLOADPATH= set to =$(keg load-path)=       |
+| =keg emacs= / =keg eval=       | Launch Emacs or evaluate a sexp with the project =load-path=   |
+| =keg files= / =elisp-files=    | List recipe-matched source files (or in build order)           |
+| =keg info= / =debug=           | Inspect recipes, dependencies, or parsed config                |
+| =keg clean= / =clean-elc=      | Remove =.keg= sandbox and =.elc= files (or =.elc= only)        |
+
+* Documentation
+
+- [[docs/keg-file.org][docs/keg-file.org]]: Complete =Keg= file specification (=source=, =package=, =dev-dependency=, =script=, lifecycle hooks, multi-package example, and Cask equivalents)
+- [[docs/cli-and-api.org][docs/cli-and-api.org]]: Detailed CLI reference (=EMACS=, =KEGINSTALLPACKAGES=, =KEGPACKAGEARCHIVES=, =KEGDEBUG=, =keg lock= / =--frozen=), Elisp API, and =keg-ansi= library
+
+* Development
+
 #+begin_src shell
-  keg build [PACKAGE]
-#+end_src
-Byte-compile the Emacs Lisp files of PACKAGE, or of all configured packages.
-
-*** clean
-#+begin_src shell
-  keg clean
-#+end_src
-Remove the =.keg= sandbox directory and compiled =.elc= files.
-
-*** clean-elc
-#+begin_src shell
-  keg clean-elc [PACKAGE]
-#+end_src
-Remove compiled =.elc= files for PACKAGE, or for all configured packages.
-
-*** emacs
-#+begin_src shell
-  keg emacs [ARGS...]
-#+end_src
-Exec Emacs with given args, with the appropriate environment (see =keg exec=).
-
-*** eval
-#+begin_src shell
-  keg eval [SEXP]
-#+end_src
-Evaluate SEXP in batch Emacs with the project =load-path=.
-
-*** exec
-#+begin_src shell
-  keg exec COMMAND [ARGS...]
-#+end_src
-Run =COMMAND= with the given arguments in the Keg environment.
-If Keg cannot find =COMMAND=, it exits with a nonzero status.
-
-- Set =$EMACSLOADPATH= with =$(keg load-path)=
-
-  See [[https://www.gnu.org/software/emacs/manual/html_node/emacs/General-Variables.html#General-Variables][General Variables - Emacs manual]].
-
-*** files
-#+begin_src shell
-  keg files [PACKAGE]
-#+end_src
-List the Emacs Lisp source files matched by the configured recipes. If PACKAGE
-is provided, use only that package's recipe. Paths are relative to the project
-root, including when invoked from a subdirectory. No dependencies are installed.
-
-*** elisp-files
-#+begin_src shell
-  keg elisp-files [PACKAGE]
-#+end_src
-List the same Emacs Lisp files in build order, with each package's main file
-first.
-
-*** info
-#+begin_src shell
-  keg info [PACKAGE]
-#+end_src
-Show recipe and dependency information without installing packages. With a
-PACKAGE argument, read only that package's header.
-
-*** init
-#+begin_src shell
-  keg init
-#+end_src
-Create a =Keg= file in the current directory without overwriting an existing one.
-
-*** install
-#+begin_src shell
-  keg install [--frozen | PACKAGES...]
-#+end_src
-Install dependencies in =.keg= sandbox.
-
-Explicit =PACKAGES= take precedence over the whitespace-separated package
-names in =KEGINSTALLPACKAGES=. With no arguments, =keg install= installs
-dependencies for all packages if the variable is unset or empty.
-
-Automatic installation also uses =KEGINSTALLPACKAGES=.
-When it is unset, =keg build PACKAGE= and =keg lint PACKAGE=
-select only =PACKAGE=. Setting the variable to
-an empty string selects all packages. Development dependencies are always
-included.
-
-Use =keg install --frozen= alone to install the entire locked project offline.
-It ignores =KEGINSTALLPACKAGES= and skips install scripts and archive refreshes.
-It checks the =Keg= file, external requirements from package headers, and all
-package checksums before installing. A missing or invalid lock, missing
-artifacts, or a conflicting installed version causes an error. Ordinary
-installs and automatic dependency installation ignore =Keg.lock=.
-
-*** lint
-#+begin_src shell
-  keg lint [PACKAGE]
-#+end_src
-Lint packages.
-
-If package specified, only lint the specified package.
-
-*** load-path
-#+begin_src shell
-  keg load-path
-#+end_src
-Show Emacs appropriate =load-path= same format as =PATH=.
-This info is used =keg exec=.
-
-*** lock
-#+begin_src shell
-  keg lock
-  keg install --frozen
-#+end_src
-Locking requires Emacs 24.4 or later. Run =keg lock= with access to the
-configured archives. It resolves all project and development dependencies,
-including transitive packages, independently of existing sandbox installs.
-=Keg.lock= records the SHA-256 of =Keg=, minimum requirements and a sorted
-list of packages with their exact versions, archive names and locations,
-formats, requirements and SHA-256 digests. Emacs built-ins come from the
-running Emacs. Use the same Emacs version when reproducing an installation.
-
-Commit =Keg.lock= and preserve =.keg/lock/= alongside it for offline use.
-Each cached file is named by its digest. Frozen installs can also read a
-missing file from an absolute local archive recorded in the lock.
-=keg clean= removes the cache. To reset just the installed packages, move
-=.keg/<emacs-version>/elpa/= aside. Run =keg lock= again to update versions
-or after changing =Keg= or dependency requirements.
-
-*** version
-#+begin_src shell
-  keg version
-  keg --version
-#+end_src
-Show the Keg and Emacs versions.
-
-*** help
-#+begin_src shell
-  keg help [SUBCOMMAND]
-  keg --help [SUBCOMMAND]
-#+end_src
-List all subcommands, or show the usage and summary for one subcommand. Help
-does not require a Keg file.
-
-*** validate
-#+begin_src shell
-  keg validate
-#+end_src
-Check the syntax and structure of the nearest =Keg= file, including source
-aliases. Report malformed forms with the file path and line number, and exit
-with a nonzero status. This command does not check package file contents or
-availability, run scripts, or create a sandbox.
-
-*** debug
-#+begin_src shell
-  keg debug
-#+end_src
-Show parsed configuration and dependency information. CLI errors normally
-print a short message; set =KEGDEBUG=1= when running a command to see an Emacs
-backtrace.
-
-*** run
-#+begin_src shell
-  keg run SCRIPT
-#+end_src
-Run SCRIPT from the Keg file.
-See also [[#script][script]].
-
-** keg Elisp package
-- keg-file-dir :: Get directory path which =Keg= located
-- keg-file-path :: Get file path to =Keg= file
-- keg-file-read :: Get parsed Sexp readed =Keg= file
-- keg-file-read-section :: Get parsed Sexp for specified section.
-- keg-install-package :: Install package in =.keg= sandbox
-- keg-subcommands :: Get all =keg= subcommands list
-- keg-load-path :: Get =load-path= string same format as PATH
-- keg-process-environment :: Get appropriate environment value
-
-** keg-mode Emacs major mode
-- keg-mode :: Major-mode for =Keg= file
-
-** keg-ansi library
-=keg-ansi= is lightweight "face -> ANSI escape code" library.
-
-There're rejeep's [[https://github.com/rejeep/ansi.el][ansi]] library (and [[https://github.com/cask/cask][cask]] use it).
-But I rewrite whole code from scratch for more styles, more flexibility.
-
-Here is constants. And these constants could used as DSL op code.
-
-#+begin_src emacs-lisp
-  (defconst keg-ansi-codes
-    '((reset     . 0)
-      (bold      . 1)
-      (faint     . 2)
-      (italic    . 3)
-      (underline . 4)
-      (blink     . 5)
-      (r-blink   . 6) (rapid-blink . 6)
-      (invert    . 7)
-      (conceal   . 8)
-      (strike    . 9)
-
-      ;; ...
-
-      (black   . 30)
-      (red     . 31)
-      (green   . 32)
-      (yellow  . 33)
-      (blue    . 34)
-      (magenta . 35)
-      (cyan    . 36)
-      (white   . 37)
-      ;; ( . 38)                ; 256 color / 24bit color
-      (default . 39)
-
-      (on-black   . 40)
-      (red-bg     . 41)
-      (green-bg   . 42)
-      (yellow-bg  . 43)
-      (blue-bg    . 44)
-      (magenta-bg . 45)
-      (cyan-bg    . 46)
-      (white-bg   . 47)
-      ;; ( . 48)                ; 256 color / 24bit color
-      (default-bg . 49)
-
-      ;; ...
-
-      (b-black   . 90) (bright-black   . 90)
-      (b-red     . 91) (bright-red     . 91)
-      (b-green   . 92) (bright-green   . 92)
-      (b-yellow  . 93) (bright-yellow  . 93)
-      (b-blue    . 94) (bright-blue    . 94)
-      (b-magenta . 95) (bright-magenta . 95)
-      (b-cyan    . 96) (bright-cyan    . 96)
-      (b-white   . 97) (bright-white   . 97)
-      ;; ( . 98)
-      (b-default . 99) (bright-default . 97)
-
-      (b-black-bg   . 100) (bright-black-bg   . 100)
-      (b-red-bg     . 101) (bright-red-bg     . 101)
-      (b-green-bg   . 102) (bright-green-bg   . 102)
-      (b-yellow-bg  . 103) (bright-yellow-bg  . 103)
-      (b-blue-bg    . 104) (bright-blue-bg    . 104)
-      (b-magenta-bg . 105) (bright-magenta-bg . 105)
-      (b-cyan-bg    . 106) (bright-cyan-bg    . 106)
-      (b-white-bg   . 107) (bright-white-bg   . 107)
-      ;; ( . 108)
-      (b-default-bg . 109) (bright-default-bg . 109))
-    "List of SGR (Select graphic rendition) codes.
-  See https://en.wikipedia.org/wiki/ANSI_escape_code#SGR_parameters")
-
-  (defconst keg-ansi-csis
-    '((up         . "A")
-      (down       . "B")
-      (forward    . "C")
-      (backward   . "D")
-      (ahead-down . "E") (beginning-of-line-down . "E")
-      (ahead-up   . "F") (beginning-of-line-up   . "F")
-      (column     . "G") (move-at-column . "G")
-      (point      . "H") (move-at-point . "H") ; require 2 arguments (x,y)
-
-      (clear      . "J")
-      ;; 0 (default): clear forward all
-      ;; 1: clear behind all
-      ;; 2: clear all
-      (clear-line . "K")
-      ;; 0 (default): clear forward
-      ;; 1: clear behind
-      ;; 2: clear line
-
-      (scroll-next . "S")
-      (scroll-back . "T"))
-    "List of CSI (Control sequence introducer) codes.
-  See https://en.wikipedia.org/wiki/ANSI_escape_code#CSI_sequences")
+make lint   # Run package-lint, byte-compile, and checkdoc
+make test   # Run the keg test suite
+make check  # Run both lint and test
 #+end_src
 
-*** Examples of keg-ansi
-**** low level API
-#+begin_src emacs-lisp
-  (keg-ansi 'red "asdf")           ; red foreground
-  ;;=> "\e[38[31masdf\e[38[0m"
+* License
 
-  (keg-ansi 'bold
-    (keg-ansi 'red "asdf"))        ; red foreground and bold style
-  ;;=> "\e[38[1m\e[38[31masdf\e[38[0m\e[38[0m"
-
-  (keg-ansi-256 100 "asdf")        ; number of 100 color
-  ;;=> "\e[38[38;5;100masdf\e[38[0m"
-
-  (keg-ansi-rgb 50 80 100 "asdf")  ; (RGB) = (50 80 100) color
-  ;;=> "\e[38[38;2;50;80;100masdf\e[38[0m"
-
-  (keg-ansi-csi 'up)               ; move cursor up
-  ;;=> "\e[38[A"
-
-  (keg-ansi-csi 'down 5)           ; move cursor down 5 times
-  ;;=> "\e[38[5B"
-
-  (keg-ansi-csi 'point 10 5)       ; move cursor (x,y) = (10,5)
-  ;;=> "\e[38[10;5H"
-#+end_src
-
-**** with-keg-ansi macro
-And you can use =with-keg-ansi= for using DSL.
-#+begin_src emacs-lisp
-  (with-keg-ansi
-   (red "asdf"))
-  ;;=> "\e[38[31masdf\e[38[0m"
-
-  (with-keg-ansi
-   (bold (red "asdf")))
-  ;;=> "\e[38[1m\e[38[31masdf\e[38[0m\e[38[0m"
-
-  (with-keg-ansi
-   (256-color 100 "asdf"))
-  ;;=> "\e[38[38;5;100masdf\e[38[0m"
-
-  (with-keg-ansi
-   (rgb-color 50 80 100 "asdf"))
-  ;;=> "\e[38[38;2;50;80;100masdf\e[38[0m"
-#+end_src
-
-**** Interactive examples
-One-line example.
-#+begin_src emacs-lisp
-  emacs --batch -l keg-ansi.el --eval="(princ (with-keg-ansi \"Keg-\" (cyan \"ansi\") \": \" (red \"ver\") (green \"sion\") \" \" (blink (green-bg (bold (yellow \"v0.0.1\")))) \"\\n\"))"
-#+end_src
-[[https://github.com/conao3/keg.el][https://raw.githubusercontent.com/conao3/files/master/blob/keg.el/keg-ansi-simple.png]]
-
-Complex, 256 colors example.
-#+begin_src shell
-  emacs --batch -l keg-ansi.el --eval="
-  (let ((fn (lambda (col i j offset)
-              (let ((code (+ (* col i) j offset)))
-                (princ (keg-ansi-256 code (format \"%02x \" code)))))))
-    (dotimes (j 16) (funcall fn 16 0 j 0)) (princ \"\\n\")
-    (dotimes (i 6)  (dotimes (j 36) (funcall fn 36 i j 16)) (princ \"\\n\"))
-    (dotimes (j 24) (funcall fn 16 0 j 232)) (princ \"\\n\"))"
-#+end_src
-[[https://github.com/conao3/keg.el][https://raw.githubusercontent.com/conao3/files/master/blob/keg.el/keg-ansi-complex.png]]
-
-Complex, 24bit colors example.
-#+begin_src shell
-  emacs --batch -l keg-ansi.el --eval="
-  (dotimes (i 16)
-    (dotimes (j 32)
-      (princ (keg-ansi-rgb-bg (ash i 4) (ash j 3) 255 \" \")))
-    (princ \"\\n\"))"
-#+end_src
-[[https://github.com/conao3/keg.el][https://raw.githubusercontent.com/conao3/files/master/blob/keg.el/keg-ansi-hue.png]]
-
-* Customize
-
-* Information
-** Community
-All feedback and suggestions are welcome!
-
-You can use github issues, but you can also use [[https://conao3-support.slack.com/join/shared_invite/enQtNjUzMDMxODcyMjE1LWUwMjhiNTU3Yjk3ODIwNzAxMTgwOTkxNmJiN2M4OTZkMWY0NjI4ZTg4MTVlNzcwNDY2ZjVjYmRiZmJjZDU4MDE][Slack]]
-if you want a more casual conversation.
-
-Follow the author on [[https://twitter.com/conao_3][Twitter]] or support the work on [[https://www.patreon.com/conao3][Patreon]].
-
-** Contribution
-We welcome PR!
-
-*** Require tools for testing
-- keg
-  #+begin_src shell
-    git clone https://github.com/conao3/keg.el.git ~/.keg
-    export PATH="$HOME/.keg/bin:$PATH"
-  #+end_src
-
-*** Running test
-#+begin_src shell
-  make lint   # Run package-lint, byte-compile, and checkdoc
-  make test   # Run the keg test suite
-  make check  # Run both lint and test
-#+end_src
-
-** Migration
-*** Migrating from Cask
-Keg uses its own =Keg= configuration file rather than reading =Cask= files, and
-does not include an automatic converter. Dependencies are resolved directly from
-the ELPA/MELPA archives listed in =(source ...)= (using Emacs' built-in
-=package.el=), and packages are installed into a per-Emacs-version sandbox under
-=.keg/<emacs-version>/elpa/=.
-
-Unlike Cask, Keg is implemented in Emacs Lisp and does not require Python, and
-it supports multiple packages in a single repository via MELPA-compatible
-=:files= recipes.
-
-Equivalent =Cask= and =Keg= files:
-
-#+begin_src emacs-lisp
-  ;; Cask
-  (source gnu)
-  (source melpa)
-
-  (package-file "my-pkg.el")
-
-  (development
-   (depends-on "cort"))
-#+end_src
-
-#+begin_src emacs-lisp
-  ;; Keg
-  (source gnu melpa)
-
-  (package
-   (my-pkg
-    (recipe . (my-pkg :fetcher github :repo "user/my-pkg.el"))))
-
-  (dev-dependency cort)
-#+end_src
-
-** License
-#+begin_example
-  General Public License Version 3 (GPLv3)
-  Copyright (c) Naoya Yamashita - https://conao3.com
-  https://github.com/conao3/keg.el/blob/master/LICENSE
-#+end_example
-
-** Author
-- Naoya Yamashita ([[https://github.com/conao3][conao3]])
-
-** Contributors
+GPL-3.0. See [[LICENSE][LICENSE]] for details. Copyright (C) conao3.

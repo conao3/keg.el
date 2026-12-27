@@ -1,0 +1,82 @@
+#+title: Keg CLI, Elisp API, and keg-ansi Reference
+#+author: conao3
+
+* Environment Variables
+
+- =EMACS=: Single Emacs executable path (may contain spaces; do not include flags). Defaults to =emacs=.
+- =KEGINSTALLPACKAGES=: Whitespace-separated package names for =keg install= and automatic dependency installation. Explicit =keg install PACKAGES...= overrides it. When unset, =keg build PACKAGE= and =keg lint PACKAGE= select only =PACKAGE=; an empty string selects all packages. Development dependencies are always included.
+- =KEGPACKAGEARCHIVES=: Readable Elisp alist assigned to =keg-archives= to override package archives locally.
+- =KEGDEBUG=1=: Print an Emacs backtrace on CLI errors instead of a short message.
+
+* Locking and Frozen Offline Installs
+
+Locking requires Emacs 24.4+:
+
+#+begin_src shell
+keg lock
+keg install --frozen
+#+end_src
+
+=keg lock= resolves all project and development dependencies (including transitive packages) independently of existing sandbox installs. =Keg.lock= stores the SHA-256 of =Keg=, minimum requirements, and a sorted list of packages with exact versions, archive names/locations, formats, requirements, and SHA-256 digests. Emacs built-ins come from the running Emacs, so reproduce with the same Emacs version.
+
+Commit =Keg.lock= and keep =.keg/lock/= alongside it for offline use (each cached file is named by its digest). =keg install --frozen= installs the entire locked project offline, ignoring =KEGINSTALLPACKAGES= and skipping install scripts and archive refreshes. It verifies =Keg=, external header requirements, and all checksums before installing. Ordinary installs ignore =Keg.lock=.
+
+=keg clean= removes =.keg/lock/= as well as installed packages. To reset installed packages while keeping the cache, move =.keg/<emacs-version>/elpa/= aside. Re-run =keg lock= after updating =Keg= or dependency requirements.
+
+* Subcommands
+
+- =keg build [PACKAGE]=: Byte-compile package files.
+- =keg clean= / =keg clean-elc [PACKAGE]=: Remove =.keg= sandbox and =.elc= files, or only =.elc= files.
+- =keg debug=: Show parsed configuration and dependency info.
+- =keg elisp-files [PACKAGE]=: List recipe-matched Elisp files in build order (main file first).
+- =keg emacs [ARGS...]=: Run Emacs with the Keg environment.
+- =keg eval [SEXP]=: Evaluate =SEXP= in batch Emacs with the project =load-path=.
+- =keg exec COMMAND [ARGS...]=: Run =COMMAND= with =EMACSLOADPATH=$(keg load-path)=; exits nonzero if =COMMAND= is not found.
+- =keg files [PACKAGE]=: List recipe-matched source files relative to project root without installing dependencies.
+- =keg help [SUBCOMMAND]= / =keg --help [SUBCOMMAND]=: Show subcommand list or subcommand help (no =Keg= file required).
+- =keg info [PACKAGE]=: Show recipe and dependency info without installing packages.
+- =keg init=: Create a =Keg= file without overwriting an existing one.
+- =keg install [--frozen | PACKAGES...]=: Install dependencies into =.keg=.
+- =keg lint [PACKAGE]=: Lint packages.
+- =keg load-path=: Print Emacs =load-path= in =PATH= format.
+- =keg lock=: Generate =Keg.lock= and populate =.keg/lock/=.
+- =keg run SCRIPT=: Run a named =script= from =Keg=.
+- =keg validate=: Check syntax and source aliases of the nearest =Keg= file without installing packages or running scripts.
+- =keg version= / =keg --version=: Show Keg and Emacs versions.
+
+* Elisp Package API
+
+- =keg-file-dir=: Directory containing =Keg=.
+- =keg-file-path=: Path to =Keg=.
+- =keg-file-read=: Parsed S-expression of =Keg=.
+- =keg-file-read-section=: Parsed S-expression for a specific section.
+- =keg-install-package=: Install a package into =.keg=.
+- =keg-subcommands=: List all =keg= subcommands.
+- =keg-load-path=: =load-path= string in =PATH= format.
+- =keg-process-environment=: Environment alist for running commands in the Keg sandbox.
+- =keg-mode=: Major mode for editing =Keg= files.
+
+* keg-ansi Library
+
+=keg-ansi= maps face styles, 256-color codes, 24-bit RGB colors, and CSI cursor/clear sequences (=keg-ansi-codes=, =keg-ansi-csis=) to ANSI escape sequences:
+
+#+begin_src emacs-lisp
+;; Low-level API
+(keg-ansi 'bold (keg-ansi 'red "asdf"))
+(keg-ansi-256 100 "asdf")
+(keg-ansi-rgb 50 80 100 "asdf")
+(keg-ansi-csi 'up)
+(keg-ansi-csi 'down 5)
+(keg-ansi-csi 'point 10 5)
+
+;; DSL via with-keg-ansi
+(with-keg-ansi (bold (red "asdf")))
+(with-keg-ansi (256-color 100 "asdf"))
+(with-keg-ansi (rgb-color 50 80 100 "asdf"))
+#+end_src
+
+Interactive output examples:
+
+[[https://github.com/conao3/keg.el][https://raw.githubusercontent.com/conao3/files/master/blob/keg.el/keg-ansi-simple.png]]
+[[https://github.com/conao3/keg.el][https://raw.githubusercontent.com/conao3/files/master/blob/keg.el/keg-ansi-complex.png]]
+[[https://github.com/conao3/keg.el][https://raw.githubusercontent.com/conao3/files/master/blob/keg.el/keg-ansi-hue.png]]

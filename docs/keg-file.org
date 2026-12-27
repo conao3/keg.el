@@ -1,0 +1,119 @@
+#+title: Keg File Specification
+#+author: conao3
+
+A =Keg= file at the repository root uses S-expression forms:
+
+#+begin_src fundamental
+KEG := (OP {OP}-ARGS...)
+#+end_src
+
+Supported operators: =source=, =package=, =dev-dependency=, =disable-lint=, and =script=. Run =keg validate= to check syntax and source aliases without installing packages or running scripts.
+
+* source
+
+Map archive symbols to URLs via =keg-archives=:
+
+#+begin_src emacs-lisp
+(defvar keg-archives
+  '((gnu . "https://elpa.gnu.org/packages/")
+    (org . "https://orgmode.org/elpa/")
+    (melpa . "https://melpa.org/packages/")
+    (nongnu . "https://elpa.nongnu.org/nongnu/")
+    (celpa . "https://celpa.conao3.com/packages/")))
+#+end_src
+
+Custom archives can be specified as cons cells or URL strings:
+
+#+begin_src emacs-lisp
+(source (gnu . "http://elpa.zilongshanren.com/gnu/")
+        (melpa . "http://elpa.zilongshanren.com/melpa/"))
+#+end_src
+
+Override archives per environment with =KEGPACKAGEARCHIVES= (a readable Elisp list assigned to =keg-archives=).
+
+* package
+
+Declare one or more packages in a repository:
+
+#+begin_src emacs-lisp
+(package
+ ({package-symbol}
+  (recipe . ({package-symbol} :fetcher github :repo "user/repo" :files (...))))
+ ...)
+#+end_src
+
+Each ={package-symbol}= reads its header from ={package-symbol}.el= (matching MELPA conventions). Dependencies on another package declared in the same =Keg= file resolve from the local checkout, checking its =Package-Version= or =Version= header and installing its external dependencies.
+
+* dev-dependency
+
+Packages needed only for testing or linting (such as =cort=, =buttercup=, or =elsa=):
+
+#+begin_src emacs-lisp
+(dev-dependency cort)
+#+end_src
+
+* script
+
+Define named tasks run with =keg run SCRIPT=. Use =keg-shell= to chain shell commands (strings or argument lists, connected with =&&= semantics; integer return values become exit codes):
+
+#+begin_src emacs-lisp
+(script
+ (test
+  (keg-shell "keg exec emacs --batch -l keg-tests.el -f cort-test-run"))
+ (test2
+  (keg-shell '("keg" "exec" "emacs" "--batch" "-l" "keg-tests.el" "-f" "cort-test-run")))
+ (test-all
+  (keg-shell "keg clean-elc"
+             "keg run test"
+             "keg build"
+             '("keg" "run" "test")
+             "keg clean-elc"))
+ (elsa
+  (keg-shell "keg exec emacs --batch -l elsa -f elsa-run-files-and-exit"))
+ (build-keg-mode
+  (keg-shell "KEGINSTALLPACKAGES=\"keg-mode\" keg build keg-mode"))
+ (pre-install
+  (message "Let's Install!"))
+ (post-install
+  (message "Installation is successful!")))
+#+end_src
+
+Lifecycle hooks =pre-SUBCOMMAND= and =post-SUBCOMMAND= are supported for: =install=, =exec=, =emacs=, =eval=, =lint=, =build=, =clean-elc=, and =clean=.
+
+* Multi-Package Example
+
+#+begin_src emacs-lisp
+(source gnu melpa)
+
+(package
+ (keg
+  (recipe . (keg :fetcher github :repo "conao3/keg.el"
+                 :files (:defaults (:exclude "keg-mode.el" "flycheck-keg.el")))))
+ (keg-mode
+  (recipe . (keg-mode :fetcher github :repo "conao3/keg.el" :files ("keg-mode.el"))))
+ (flycheck-keg
+  (recipe . (flycheck-keg :fetcher github :repo "conao3/keg.el" :files ("flycheck-keg.el")))))
+
+(dev-dependency cort)
+#+end_src
+
+With this manifest, =keg build= compiles all three packages, while =keg build keg-mode= compiles only =keg-mode.el=.
+
+* Cask Equivalents
+
+=Keg= resolves dependencies via Emacs's built-in =package.el= into =.keg/<emacs-version>/elpa/= and supports multiple packages per repository without Python:
+
+#+begin_src emacs-lisp
+;; Cask
+(source gnu)
+(source melpa)
+(package-file "my-pkg.el")
+(development (depends-on "cort"))
+
+;; Keg
+(source gnu melpa)
+(package
+ (my-pkg
+  (recipe . (my-pkg :fetcher github :repo "user/my-pkg.el"))))
+(dev-dependency cort)
+#+end_src
